@@ -1,0 +1,52 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { cleanText, buildArtistMap, canonicalArtist, partKey } = require('../clean-names');
+
+test('убирает приписки сайтов из названия', () => {
+  assert.equal(cleanText('я схавал опиат [vk.com_reuploads]'), 'я схавал опиат');
+  assert.equal(cleanText('Недоволен [mp3uk.net]'), 'Недоволен');
+  assert.equal(cleanText('Last Valentines [433141315_456240757]'), 'Last Valentines');
+  assert.equal(cleanText('Я бы спел тебе да не умею петь (Muzish.net)'), 'Я бы спел тебе да не умею петь');
+});
+
+test('убирает приписки из имени исполнителя', () => {
+  assert.equal(cleanText('FACE (vk.com_reuploads TEST version)'), 'FACE');
+  assert.equal(cleanText('$uicideboy$ - $UICIDEBOY$ x GERM - I DREAM OF CHROME (Lyric Video)'), '$uicideboy$ - $UICIDEBOY$ x GERM - I DREAM OF CHROME');
+});
+
+test('убирает дубли названия', () => {
+  assert.equal(
+    cleanText('Six Lines, Two Dragons, and a Messiah Six Lines, Two Dragons, and a Messiah'),
+    'Six Lines, Two Dragons, and a Messiah',
+  );
+});
+
+test('приводит все написания $uicideboy$ к одному', () => {
+  const map = buildArtistMap(['$uicideboy$', '$UICIDEBOY$', 'Suicideboys', 'Lil Peep']);
+  const canon = canonicalArtist('$UICIDEBOY$', map);
+  assert.equal(canonicalArtist('Suicideboys', map), canon);
+  assert.equal(canonicalArtist('$uicideboy$', map), canon);
+  assert.equal(canonicalArtist('Lil Peep', map), 'Lil Peep');
+});
+
+test('не склеивает разных исполнителей', () => {
+  assert.notEqual(partKey('Lil Peep'), partKey('Lil Tracy'));
+  assert.notEqual(partKey('Pouya'), partKey('Pouyaa'));
+  const map = buildArtistMap(['RAMIREZ', 'Ramirez']);
+  assert.equal(canonicalArtist('RAMIREZ', map), 'Ramirez');
+  assert.equal(canonicalArtist('Ramirez', map), 'Ramirez');
+});
+
+test('сохраняет фиты и списки артистов', () => {
+  const map = buildArtistMap(['$uicideboy$', 'GERM', '$UICIDEBOY$ x GERM']);
+  assert.equal(canonicalArtist('$uicideboy$ x GERM', map), '$uicideboy$ x GERM');
+  assert.equal(canonicalArtist('$UICIDEBOY$ x GERM', map), '$uicideboy$ x GERM');
+});
+
+test('не трогает нормальные названия', () => {
+  assert.equal(cleanText('Супермаркет'), 'Супермаркет');
+  assert.equal(cleanText('Bad Guy (Remastered)'), 'Bad Guy (Remastered)');
+  assert.equal(cleanText('Kill Yourself (Part III)'), 'Kill Yourself (Part III)');
+});

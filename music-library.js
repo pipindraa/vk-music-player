@@ -2,6 +2,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { pathToFileURL } = require('node:url');
+const { buildArtistMap, canonicalArtist, cleanTitle, displayKey } = require('./clean-names');
 
 const AUDIO_EXTENSIONS = new Set(['.mp3', '.m4a', '.wav', '.ogg', '.flac', '.webm', '.aac']);
 const IGNORED_DIRECTORY_NAMES = new Set(['Служебные', 'Восстановленные', 'node_modules']);
@@ -71,13 +72,34 @@ async function walk(directory, root, tracks, options = {}) {
 }
 
 function dedupeTracks(tracks) {
-  const seen = new Set();
-  return tracks.filter((track) => {
-    const key = `${track.artist.toLocaleLowerCase()}\u0000${track.title.toLocaleLowerCase()}`;
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
+  const seen = new Map();
+  const out = [];
+  for (const track of tracks) {
+    const key = displayKey(track.artist, track.title);
+    const prev = seen.get(key);
+    if (prev) {
+      // Из двух написаний оставляем то, где больше заглавных букв в начале слов.
+      if (titleQuality(track.title) > titleQuality(prev.title)) {
+        Object.assign(prev, {
+          artist: track.artist,
+          title: track.title,
+          rawArtist: track.rawArtist,
+          rawTitle: track.rawTitle,
+        });
+      }
+      continue;
+    }
+    seen.set(key, track);
+    out.push(track);
+  }
+  return out;
+}
+
+function titleQuality(value) {
+  const words = String(value).split(/\s+/).filter(Boolean);
+  if (!words.length) return 0;
+  const capitalized = words.filter((word) => /^[A-ZА-ЯЁ0-9$]/.test(word)).length;
+  return capitalized / words.length;
 }
 
 async function scanLibrary(rootDirectory) {
@@ -100,6 +122,18 @@ async function scanLibrary(rootDirectory) {
   }
 
   tracks.sort((a, b) => `${a.artist} ${a.title}`.localeCompare(`${b.artist} ${b.title}`, 'ru'));
+
+  // Один и тот же исполнитель может быть записан по-разному ($UICIDEBOY$, $uicideboy$,
+  // Suicideboys). Собираем каноничное написание по всей библиотеке и применяем ко всем.
+  const artistMap = buildArtistMap(tracks.map((track) => track.artist));
+  for (const track of tracks) {
+    track.rawArtist = track.artist;
+    track.rawTitle = track.title;
+    track.artist = canonicalArtist(track.artist, artistMap);
+    track.title = cleanTitle(track.title, track.artist) || track.rawTitle;
+  }
+  tracks.sort((a, b) => `${a.artist} ${a.title}`.localeCompare(`${b.artist} ${b.title}`, 'ru'));
+
   const uniqueTracks = dedupeTracks(tracks);
   const playlistCounts = new Map();
   for (const track of tracks) {

@@ -1,3 +1,5 @@
+'use strict';
+
 const state = {
   library: null,
   view: 'all',
@@ -7,12 +9,23 @@ const state = {
   sort: 'default',
   current: null,
   queue: [],
+  // Контекст воспроизведения: список треков, по которому листают ⏮/⏭.
+  contextTracks: [],
+  contextShuffled: false,
+  shuffle: localStorage.getItem('shuffle') === '1',
   recent: JSON.parse(localStorage.getItem('recentTracks') || '[]'),
   favorites: new Set(JSON.parse(localStorage.getItem('favoriteTracks') || '[]')),
+  appVersion: null,
+  covers: new Map(),
+  coverQueue: [],
+  coverBusy: 0,
+  loudness: null,
+  normalize: localStorage.getItem('normalizeLoudness') !== '0',
 };
 
 const $ = (selector) => document.querySelector(selector);
 const audio = $('#audio');
+const audioState = { context: null, gain: null };
 
 function formatTime(seconds) {
   if (!Number.isFinite(seconds)) return '0:00';
@@ -27,6 +40,14 @@ function escapeHtml(value) {
 
 function uniqueTracks() {
   return state.library?.uniqueTracks || [];
+}
+
+function coverKey(track) {
+  return `${track.artist}\u0000${track.title}`;
+}
+
+function coverFor(track) {
+  return state.covers.get(coverKey(track)) || null;
 }
 
 function visibleTracks() {
@@ -48,9 +69,13 @@ function updateHeader(tracks) {
   $('#list-title').textContent = title;
   $('#list-meta').textContent = `${tracks.length} ${tracks.length === 1 ? 'композиция' : tracks.length < 5 ? 'композиции' : 'композиций'}`;
   $('#hero-title').textContent = state.playlist || (state.view === 'favorites' ? 'Любимые треки' : 'Моя музыка');
-  $('#hero-subtitle').textContent = state.library ? `${state.library.totalOccurrences} файлов в библиотеке · ${state.library.root}` : 'Сканируем локальную коллекцию…';
+  $('#hero-subtitle').textContent = state.library ? `${state.library.uniqueTracks.length} треков · ${state.library.root}` : 'Сканируем локальную коллекцию…';
   $('#track-count').textContent = state.library?.uniqueTracks.length || 0;
   $('#clear-search').hidden = !state.search;
+  if ($('#hero-art')) {
+    const cover = state.current ? coverFor(state.current) : null;
+    if (cover) $('#hero-art').innerHTML = `<img src="${cover}" alt="">`;
+  }
 }
 
 function renderSidebar() {
@@ -68,6 +93,13 @@ function renderSidebar() {
   }));
 }
 
+function artMarkup(track, className = 'mini-art') {
+  const cover = coverFor(track);
+  if (cover) return `<div class="${className}"><img src="${cover}" alt="" loading="lazy" draggable="false"></div>`;
+  const initial = (track.artist || '?').trim().charAt(0).toUpperCase();
+  return `<div class="${className} art-placeholder"><span>${escapeHtml(initial || '♫')}</span></div>`;
+}
+
 function renderTracks() {
   const tracks = visibleTracks();
   updateHeader(tracks);
@@ -76,21 +108,22 @@ function renderTracks() {
     list.innerHTML = `<div class="empty-state"><strong>Здесь пока пусто</strong><span>${state.search ? 'Попробуйте изменить запрос' : 'Выберите другой раздел или добавьте музыку'}</span></div>`;
     return;
   }
-  list.innerHTML = tracks.map((track, index) => `
+  list.innerHTML = tracks.map((track) => `
     <div class="track-row ${state.current?.id === track.id ? 'playing' : ''}" data-track-id="${track.id}">
       <button class="row-play" data-play="${track.id}" title="Слушать">${state.current?.id === track.id && !audio.paused ? '❚❚' : '▶'}</button>
-      <div class="track-main"><div class="mini-art">♫</div><div class="track-text"><span class="track-title">${escapeHtml(track.title)}</span><span class="track-artist">${escapeHtml(track.artist)}</span></div></div>
+      <div class="track-main">${artMarkup(track)}<div class="track-text"><span class="track-title">${escapeHtml(track.title)}</span><span class="track-artist">${escapeHtml(track.artist)}</span></div></div>
       <span class="track-playlist">${escapeHtml(track.playlist)}</span>
       <div class="track-actions"><button data-favorite="${track.id}" title="В любимые">${state.favorites.has(track.id) ? '♥' : '♡'}</button></div>
     </div>`).join('');
   list.querySelectorAll('[data-play]').forEach((button) => button.addEventListener('click', () => playTrackById(button.dataset.play, tracks)));
   list.querySelectorAll('[data-favorite]').forEach((button) => button.addEventListener('click', () => toggleFavorite(button.dataset.favorite)));
+  queueCoverPrefetch(tracks);
 }
 
 function renderQueue() {
   $('#queue-count').textContent = state.queue.length;
   $('#queue-list').innerHTML = state.queue.length ? state.queue.map((track) => `
-    <div class="queue-item" data-queue-id="${track.id}"><div class="mini-art">♫</div><div class="queue-item-text"><strong>${escapeHtml(track.title)}</strong><span>${escapeHtml(track.artist)}</span></div></div>`).join('') : '<div class="empty-queue">Добавьте трек в очередь</div>';
+    <div class="queue-item" data-queue-id="${track.id}">${artMarkup(track, 'mini-art small')}<div class="queue-item-text"><strong>${escapeHtml(track.title)}</strong><span>${escapeHtml(track.artist)}</span></div></div>`).join('') : '<div class="empty-queue">Добавьте трек в очередь</div>';
   $('#queue-list').querySelectorAll('[data-queue-id]').forEach((item) => item.addEventListener('click', () => playTrackById(item.dataset.queueId, state.queue)));
 }
 
@@ -98,29 +131,189 @@ function render() { renderSidebar(); renderTracks(); renderQueue(); }
 
 function findTrack(id) { return state.library?.tracks.find((track) => track.id === id) || state.library?.uniqueTracks.find((track) => track.id === id); }
 
+// ---- Обложки ---------------------------------------------------------------
+
+// Обложки докачиваются порциями и только для того, что реально видно.
+function queueCoverPrefetch(tracks) {
+  const missing = tracks.filter((track) => !state.covers.has(coverKey(track)) && !state.coverMisses?.has(coverKey(track)));
+  for (const track of missing) {
+    if (state.coverQueue.some((item) => item.id === track.id)) continue;
+    state.coverQueue.push(track);
+  }
+  pumpCovers();
+}
+
+function pumpCovers() {
+  const CONCURRENCY = 4;
+  while (state.coverBusy < CONCURRENCY && state.coverQueue.length) {
+    const track = state.coverQueue.shift();
+    const key = coverKey(track);
+    if (state.covers.has(key)) continue;
+    state.coverBusy += 1;
+    window.musicAPI.getCover(track.artist, track.title)
+      .then((result) => {
+        if (result?.url) {
+          state.covers.set(key, result.url);
+          applyCoverToDom(track, result.url);
+        } else {
+          (state.coverMisses ||= new Set()).add(key);
+        }
+      })
+      .catch(() => { (state.coverMisses ||= new Set()).add(key); })
+      .finally(() => {
+        state.coverBusy -= 1;
+        pumpCovers();
+      });
+  }
+}
+
+function applyCoverToDom(track, url) {
+  const replacement = `<img src="${url}" alt="" loading="lazy" draggable="false">`;
+  if (state.current?.id === track.id) {
+    $('#current-art').innerHTML = replacement;
+    $('#hero-art').innerHTML = replacement;
+  }
+  const rows = document.querySelectorAll(`[data-track-id="${track.id}"] .mini-art`);
+  rows.forEach((node) => { node.classList.remove('art-placeholder'); node.innerHTML = replacement; });
+  const queueRow = document.querySelector(`[data-queue-id="${track.id}"] .mini-art`);
+  if (queueRow) { queueRow.classList.remove('art-placeholder'); queueRow.innerHTML = replacement; }
+}
+
+// ---- Громкость -------------------------------------------------------------
+
+// Выравнивание по предрассчитанной громкости: каждому треку — своя поправка,
+// чтобы не было скачков «тихо-громко» между соседними песнями.
+function gainFor(track) {
+  if (!state.normalize || !state.loudness) return 1;
+  const value = state.loudness[track.id];
+  if (typeof value !== 'number' || !Number.isFinite(value)) return 1;
+  const TARGET = -13.5;            // средняя целевая громкость, dBFS RMS
+  const MAX_BOOST = 12;            // не поднимаем тишину до небес
+  const MAX_CUT = 18;
+  let db = TARGET - value;
+  if (db > MAX_BOOST) db = MAX_BOOST;
+  if (db < -MAX_CUT) db = -MAX_CUT;
+  return Math.pow(10, db / 20);
+}
+
+function ensureGainNode() {
+  if (audioState.gain) return audioState.gain;
+  try {
+    const Context = window.AudioContext || window.webkitAudioContext;
+    const context = new Context();
+    const source = context.createMediaElementSource(audio);
+    const gain = context.createGain();
+    // Мягкий лимитер: поднятые тихие треки не должны клиппинговать.
+    const limiter = context.createDynamicsCompressor();
+    limiter.threshold.value = -3;
+    limiter.knee.value = 2;
+    limiter.ratio.value = 20;
+    limiter.attack.value = 0.003;
+    limiter.release.value = 0.25;
+    source.connect(gain).connect(limiter).connect(context.destination);
+    audioState.context = context;
+    audioState.gain = gain;
+  } catch {
+    audioState.gain = null;
+  }
+  return audioState.gain;
+}
+
+// Громкость применяется к следующему треку сразу, для того же трека — плавно,
+// чтобы не было щелчка и внезапного скачка посреди песни.
+function applyGain(track, immediate = false) {
+  const want = state.normalize ? ensureGainNode() : audioState.gain;
+  if (audioState.context?.state === 'suspended') audioState.context.resume().catch(() => {});
+  if (!want) return;
+  const target = gainFor(track);
+  immediate = immediate || !state.current || state.current.id !== track.id;
+  if (immediate) {
+    want.gain.cancelScheduledValues(audioState.context.currentTime);
+    want.gain.value = target;
+    return;
+  }
+  want.gain.setTargetAtTime(target, audioState.context.currentTime, 0.12);
+}
+
+function updateNormalizeButton() {
+  const button = $('#normalize-toggle');
+  if (!button) return;
+  button.classList.toggle('active', state.normalize);
+  button.setAttribute('aria-pressed', String(state.normalize));
+  button.title = state.normalize ? 'Громкость выровнена' : 'Громкость как в файле';
+}
+
+// ---- Плеер -----------------------------------------------------------------
+
+// Fisher-Yates: честное перемешивание без смещения sort().
+function shuffleList(list) {
+  const tracks = [...list];
+  for (let i = tracks.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [tracks[i], tracks[j]] = [tracks[j], tracks[i]];
+  }
+  return tracks;
+}
+
 function playTrackById(id, source = visibleTracks()) {
   const track = source.find((item) => item.id === id) || findTrack(id);
   if (!track) return;
+  // Контекст = то, из чего кликнули (весь видимый список/плейлист/очередь).
+  state.contextTracks = [...source];
+  state.contextShuffled = false;
   state.current = track;
   audio.src = track.url;
+  applyGain(track, true);
   audio.play().catch(() => {});
   state.recent = [track.id, ...state.recent.filter((recentId) => recentId !== track.id)].slice(0, 30);
   localStorage.setItem('recentTracks', JSON.stringify(state.recent));
-  if (!state.queue.length || !state.queue.some((item) => item.id === track.id)) state.queue = [track, ...state.queue].slice(0, 50);
+  // Очередь — это предпросмотр того, что играет дальше; вся коллекция в контексте.
+  state.queue = source.filter((item) => item.id !== track.id).slice(0, 50);
   $('#current-title').textContent = track.title;
   $('#current-artist').textContent = track.artist;
-  $('#current-art').innerHTML = '<span>♫</span>';
+  const cover = coverFor(track);
+  $('#current-art').innerHTML = cover ? `<img src="${cover}" alt="">` : `<span>${escapeHtml((track.artist || '♫').charAt(0).toUpperCase())}</span>`;
+  if (cover) $('#hero-art').innerHTML = `<img src="${cover}" alt="">`;
   $('#toggle-play').textContent = '❚❚';
   render();
+  queueCoverPrefetch([track]);
 }
 
 function playCollection(collection, shuffle = false) {
-  let tracks = [...collection];
-  if (shuffle) tracks.sort(() => Math.random() - .5);
-  if (!tracks.length) return;
-  state.queue = tracks.slice(0, 50);
+  if (!collection.length) return;
+  const ordered = shuffle ? shuffleList(collection) : [...collection];
+  state.contextTracks = ordered;
+  state.contextShuffled = shuffle;
+  setShuffle(shuffle, { silent: true });
+  state.queue = ordered.slice(1, 51);
   renderQueue();
-  playTrackById(tracks[0].id, tracks);
+  playTrackById(ordered[0].id, ordered);
+}
+
+function setShuffle(enabled, { silent = false } = {}) {
+  state.shuffle = enabled;
+  localStorage.setItem('shuffle', enabled ? '1' : '0');
+  const button = $('#shuffle-toggle');
+  if (button) {
+    button.classList.toggle('active', enabled);
+    button.title = enabled ? 'Перемешивание включено' : 'Перемешивание выключено';
+  }
+  if (silent) return;
+  if (!state.current) return;
+  const base = state.contextTracks.length ? state.contextTracks : visibleTracks();
+  if (enabled) {
+    // Остаток списка перемешивается, текущий трек остаётся на месте.
+    const rest = shuffleList(base.filter((track) => track.id !== state.current.id));
+    state.contextTracks = [state.current, ...rest];
+    state.contextShuffled = true;
+    state.queue = rest.slice(0, 50);
+  } else {
+    const natural = base.filter((track) => track.id !== state.current.id);
+    state.contextTracks = [state.current, ...natural];
+    state.contextShuffled = false;
+    state.queue = natural.slice(0, 50);
+  }
+  renderQueue();
 }
 
 function toggleFavorite(id) {
@@ -130,9 +323,14 @@ function toggleFavorite(id) {
 }
 
 function nextTrack(direction = 1) {
-  const source = state.queue.length ? state.queue : visibleTracks();
+  const source = state.contextTracks.length ? state.contextTracks : visibleTracks();
   if (!source.length) return;
-  const index = Math.max(0, source.findIndex((track) => track.id === state.current?.id));
+  const index = source.findIndex((track) => track.id === state.current?.id);
+  if (index === -1) {
+    // Текущего нет в контексте (например, очередь очищена) — начинаем с начала.
+    playTrackById(source[0].id, source);
+    return;
+  }
   playTrackById(source[(index + direction + source.length) % source.length].id, source);
 }
 
@@ -158,10 +356,11 @@ $('#search-input').addEventListener('input', (event) => { state.search = event.t
 $('#sort-select').addEventListener('change', (event) => { state.sort = event.target.value; renderTracks(); });
 $('#clear-search').addEventListener('click', () => { $('#search-input').value = ''; state.search = ''; renderTracks(); });
 $('#play-all').addEventListener('click', () => playCollection(visibleTracks()));
-$('#shuffle-all').addEventListener('click', () => playCollection(visibleTracks(), true));
+$('#shuffle-all').addEventListener('click', () => { setShuffle(true); playCollection(visibleTracks(), true); });
+$('#shuffle-toggle').addEventListener('click', () => setShuffle(!state.shuffle));
 $('#toggle-play').addEventListener('click', () => {
   if (!state.current) return playCollection(visibleTracks());
-  if (audio.paused) audio.play(); else audio.pause();
+  if (audio.paused) { applyGain(state.current); audio.play(); } else audio.pause();
 });
 $('#previous-track').addEventListener('click', () => nextTrack(-1));
 $('#next-track').addEventListener('click', () => nextTrack(1));
@@ -169,16 +368,32 @@ $('#clear-queue').addEventListener('click', () => { state.queue = []; renderQueu
 $('#refresh-library').addEventListener('click', () => loadLibrary());
 $('#choose-folder').addEventListener('click', async () => { const folder = await window.musicAPI.chooseFolder(); if (folder) loadLibrary(folder); });
 $('#theme-toggle').addEventListener('click', () => { document.body.classList.toggle('light'); localStorage.setItem('theme', document.body.classList.contains('light') ? 'light' : 'dark'); });
-document.addEventListener('keydown', (event) => { if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') { event.preventDefault(); $('#search-input').focus(); } });
+$('#normalize-toggle')?.addEventListener('click', () => {
+  state.normalize = !state.normalize;
+  localStorage.setItem('normalizeLoudness', state.normalize ? '1' : '0');
+  updateNormalizeButton();
+  if (state.current) applyGain(state.current);
+});
+document.addEventListener('keydown', (event) => {
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') { event.preventDefault(); $('#search-input').focus(); }
+  if ((event.ctrlKey || event.metaKey) && event.key === 'ArrowRight') { event.preventDefault(); nextTrack(1); }
+  if ((event.ctrlKey || event.metaKey) && event.key === 'ArrowLeft') { event.preventDefault(); nextTrack(-1); }
+  if (event.code === 'Space' && event.target.tagName !== 'INPUT') { event.preventDefault(); $('#toggle-play').click(); }
+});
 audio.addEventListener('play', () => { $('#toggle-play').textContent = '❚❚'; renderTracks(); });
 audio.addEventListener('pause', () => { $('#toggle-play').textContent = '▶'; renderTracks(); });
 audio.addEventListener('ended', () => nextTrack(1));
 audio.addEventListener('loadedmetadata', () => { $('#total-time').textContent = formatTime(audio.duration); $('#progress').value = 0; });
 audio.addEventListener('timeupdate', () => { $('#current-time').textContent = formatTime(audio.currentTime); $('#progress').value = audio.duration ? (audio.currentTime / audio.duration) * 100 : 0; });
 $('#progress').addEventListener('input', (event) => { if (audio.duration) audio.currentTime = (Number(event.target.value) / 100) * audio.duration; });
-$('#volume').addEventListener('input', (event) => { audio.volume = Number(event.target.value); });
-audio.volume = .8;
+$('#volume').addEventListener('input', (event) => {
+  audio.volume = Number(event.target.value);
+  localStorage.setItem('volume', event.target.value);
+});
+$('#volume').value = localStorage.getItem('volume') || '0.8';
+audio.volume = Number($('#volume').value);
 if (localStorage.getItem('theme') === 'light') document.body.classList.add('light');
+setShuffle(state.shuffle, { silent: true });
 
 let updateState = { state: 'idle', version: null, percent: 0 };
 
@@ -207,8 +422,10 @@ function setUpdateUI(patch = {}) {
   if (bar) bar.style.width = `${s.percent || 0}%`;
   if (check) check.disabled = s.state === 'checking' || s.state === 'downloading';
   if (action) {
-    action.hidden = !['available', 'downloaded'].includes(s.state);
-    action.textContent = s.state === 'downloaded' ? 'Установить' : 'Скачать';
+    // Репозиторий приватный — автоскачивание может не работать, тогда ведём на страницу релизов.
+    const manual = s.state === 'error';
+    action.hidden = !['available', 'downloaded', 'error'].includes(s.state);
+    action.textContent = s.state === 'downloaded' ? 'Установить' : manual ? 'Скачать вручную' : 'Скачать';
     action.disabled = false;
   }
 }
@@ -226,7 +443,9 @@ async function initUpdates() {
       else if (r?.state === 'error') setUpdateUI({ state: 'error', message: r.message });
     });
     $('#update-action')?.addEventListener('click', async () => {
-      if (updateState.state === 'available') {
+      if (updateState.state === 'error') {
+        await window.musicAPI.openReleases();
+      } else if (updateState.state === 'available') {
         setUpdateUI({ state: 'downloading', percent: 0 });
         const r = await window.musicAPI.downloadUpdate();
         if (r?.state === 'error') setUpdateUI({ state: 'error', message: r.message });
@@ -239,5 +458,16 @@ async function initUpdates() {
   }
 }
 
+async function initLoudness() {
+  try {
+    state.loudness = await window.musicAPI.getLoudness();
+  } catch {
+    state.loudness = {};
+  }
+  updateNormalizeButton();
+}
+
+updateNormalizeButton();
+initLoudness();
 initUpdates();
 window.musicAPI.getSettings().then(({ libraryPath }) => loadLibrary(libraryPath));
