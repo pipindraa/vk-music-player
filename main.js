@@ -3,7 +3,6 @@
 const { app, BrowserWindow, dialog, ipcMain, shell, Menu, protocol, net } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs/promises');
-const fsSync = require('node:fs');
 const { pathToFileURL } = require('node:url');
 const { autoUpdater } = require('electron-updater');
 const { scanLibrary } = require('./music-library');
@@ -70,69 +69,7 @@ function createWindow() {
     },
   });
   mainWindow.setMenuBarVisibility(false);
-  const debugLog = path.join(app.getPath('temp'), 'moya-debug.log');
-  const logLine = (text) => { try { fsSync.appendFileSync(debugLog, `${new Date().toISOString()} ${text}\n`); } catch {} };
-  mainWindow.webContents.on('console-message', (event, level, message, line, source) => {
-    const text = event?.message ?? message;
-    const src = event?.sourceId ?? source;
-    const lvl = event?.level ?? level;
-    const lineNo = event?.lineNumber ?? line;
-    logLine(`[renderer:${lvl}] ${text} (${src}:${lineNo})`);
-  });
-  mainWindow.webContents.on('did-fail-load', (_e, code, desc) => logLine(`[did-fail-load] ${code} ${desc}`));
-  mainWindow.webContents.on('render-process-gone', (_e, details) => logLine(`[render-gone] ${JSON.stringify(details)}`));
-  mainWindow.webContents.on('preload-error', (_e, p, err) => logLine(`[preload-error] ${p} ${err?.stack || err}`));
-  mainWindow.loadFile(path.join(__dirname, 'src', 'index.html'))
-    .then(() => logLine('[load] ok'))
-    .catch((err) => logLine(`[load] ${err?.message}`));
-  mainWindow.webContents.on('did-finish-load', async () => {
-    try {
-      const info = await mainWindow.webContents.executeJavaScript(
-        `JSON.stringify({
-          errors: window.__errors || null,
-          trap: typeof window.__trap,
-          scripts: [...document.scripts].map(s => s.src.split('/').pop()),
-          rows: document.querySelectorAll('.track-row').length,
-          nav: document.querySelectorAll('.nav-item').length,
-          bodyLen: document.body.innerHTML.length,
-          api: typeof window.musicAPI,
-          css: [...document.styleSheets].length,
-          ready: document.readyState,
-        })`,
-      );
-      logLine(`[probe] ${info}`);
-    } catch (err) {
-      logLine(`[probe-fail] ${err?.message}`);
-    }
-    if (process.env.MOYA_CAPTURE) {
-      setTimeout(async () => {
-        try {
-          const late = await mainWindow.webContents.executeJavaScript(
-            `JSON.stringify({ rows: document.querySelectorAll('.track-row').length, hero: document.querySelector('#hero-subtitle')?.textContent, err: window.__errors })`,
-          );
-          logLine(`[late] ${late}`);
-          const image = await mainWindow.webContents.capturePage();
-          fsSync.writeFileSync(process.env.MOYA_CAPTURE, image.toPNG());
-          logLine(`[capture] ${process.env.MOYA_CAPTURE} ${image.getSize().width}x${image.getSize().height}`);
-        } catch (err) {
-          logLine(`[capture-fail] ${err?.message}`);
-        }
-      }, 9000);
-    }
-    if (process.env.MOYA_SMOKE) {
-      setTimeout(async () => {
-        try {
-          const { script } = require('./test/smoke-script');
-          const result = await mainWindow.webContents.executeJavaScript(script);
-          logLine(`[smoke] ${result}`);
-        } catch (err) {
-          logLine(`[smoke-fail] ${err?.message}`);
-        } finally {
-          app.quit();
-        }
-      }, 12000);
-    }
-  });
+  mainWindow.loadFile(path.join(__dirname, 'src', 'index.html'));
   mainWindow.on('closed', () => { mainWindow = null; });
 }
 
