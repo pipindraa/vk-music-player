@@ -1,0 +1,9 @@
+node_modules/
+dist/
+*.log
+.DS_Store
+Thumbs.db
+.env
+*.local
+patch_*.py
+make_shortcut.ps1

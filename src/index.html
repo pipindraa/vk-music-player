@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; media-src 'self' file:; style-src 'self' 'unsafe-inline'; script-src 'self';">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Моя музыка</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark">♫</div>
+        <div>
+          <strong>Моя музыка</strong>
+          <span>локальная библиотека</span>
+        </div>
+      </div>
+
+      <nav class="main-nav" aria-label="Основная навигация">
+        <button class="nav-item active" data-view="all"><span class="nav-icon">⌂</span>Моя музыка</button>
+        <button class="nav-item" data-view="recent"><span class="nav-icon">◷</span>Недавно слушали</button>
+        <button class="nav-item" data-view="favorites"><span class="nav-icon">♡</span>Любимые</button>
+      </nav>
+
+      <div class="sidebar-heading">
+        <span>Плейлисты</span>
+        <button class="icon-button" id="refresh-library" title="Обновить библиотеку">↻</button>
+      </div>
+      <div class="playlist-nav" id="playlist-nav"></div>
+
+      <div class="sidebar-footer">
+        <button class="settings-button" id="choose-folder"><span>⚙</span>Выбрать папку</button>
+        <div class="library-path" id="library-path">Загрузка библиотеки…</div>
+        <div class="update-card" id="update-card">
+          <div class="update-row"><span id="app-version">v…</span><span id="update-state">Обновления: не проверялись</span></div>
+          <div class="update-actions">
+            <button class="secondary-button update-btn" id="update-check">Проверить</button>
+            <button class="primary-button update-btn" id="update-action" hidden>Скачать</button>
+          </div>
+          <div class="update-progress" id="update-progress" hidden><div class="update-progress-bar" id="update-progress-bar"></div></div>
+        </div>
+      </div>
+    </aside>
+
+    <main class="content">
+      <header class="topbar">
+        <div class="breadcrumbs"><span>Музыка</span><b>/</b><strong id="current-section">Моя музыка</strong></div>
+        <label class="search-box">
+          <span>⌕</span>
+          <input id="search-input" type="search" placeholder="Поиск по исполнителю или треку" autocomplete="off">
+          <kbd>Ctrl K</kbd>
+        </label>
+        <button class="round-button" id="theme-toggle" title="Переключить тему">☼</button>
+      </header>
+
+      <section class="hero-card">
+        <div class="hero-art"><span>♫</span></div>
+        <div class="hero-copy">
+          <span class="eyebrow">ВАША БИБЛИОТЕКА</span>
+          <h1 id="hero-title">Моя музыка</h1>
+          <p id="hero-subtitle">Сканируем локальную коллекцию…</p>
+          <div class="hero-actions">
+            <button class="primary-button" id="play-all">▶ Слушать всё</button>
+            <button class="secondary-button" id="shuffle-all">⤨ Перемешать</button>
+          </div>
+        </div>
+        <div class="hero-stat"><strong id="track-count">0</strong><span>уникальных треков</span></div>
+      </section>
+
+      <section class="toolbar">
+        <div class="tabs" role="tablist">
+          <button class="tab active" data-filter="all">Все треки</button>
+          <button class="tab" data-filter="myMusic">Моя музыка</button>
+          <button class="tab" data-filter="playlist">Плейлисты</button>
+        </div>
+        <div class="sort-control">
+          <label for="sort-select">Сортировка</label>
+          <select id="sort-select">
+            <option value="default">По алфавиту</option>
+            <option value="artist">По исполнителю</option>
+            <option value="recent">Сначала новые</option>
+          </select>
+        </div>
+      </section>
+
+      <section class="track-section">
+        <div class="section-heading">
+          <div><h2 id="list-title">Все треки</h2><span id="list-meta">0 композиций</span></div>
+          <button class="text-button" id="clear-search" hidden>Очистить поиск</button>
+        </div>
+        <div class="track-list" id="track-list">
+          <div class="loading-state"><div class="spinner"></div><span>Читаем музыку с диска…</span></div>
+        </div>
+      </section>
+    </main>
+
+    <aside class="now-playing" aria-label="Сейчас играет">
+      <div class="now-playing-heading"><span>Сейчас играет</span><button class="icon-button" id="clear-queue" title="Очистить очередь">×</button></div>
+      <div class="current-art" id="current-art"><span>♫</span></div>
+      <div class="current-info"><strong id="current-title">Ничего не играет</strong><span id="current-artist">Выберите трек в списке</span></div>
+      <div class="player-controls">
+        <button class="player-button" id="previous-track" title="Предыдущий">⏮</button>
+        <button class="play-button" id="toggle-play" title="Воспроизвести">▶</button>
+        <button class="player-button" id="next-track" title="Следующий">⏭</button>
+      </div>
+      <div class="progress-wrap"><span id="current-time">0:00</span><input id="progress" type="range" min="0" max="100" value="0"><span id="total-time">0:00</span></div>
+      <div class="volume-wrap"><span>⌁</span><input id="volume" type="range" min="0" max="1" step="0.01" value="0.8"><span>🔊</span></div>
+      <div class="queue-heading"><span>Очередь</span><span id="queue-count">0</span></div>
+      <div class="queue-list" id="queue-list"><div class="empty-queue">Добавьте трек в очередь</div></div>
+      <audio id="audio"></audio>
+    </aside>
+  </div>
+  <script src="renderer.js"></script>
+</body>
+</html>

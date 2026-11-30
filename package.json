@@ -1,0 +1,68 @@
+{
+  "name": "vk-music-player",
+  "version": "0.1.0",
+  "description": "Local VK-style music player for a personal music library",
+  "main": "main.js",
+  "author": "kiril",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/pipindraa/vk-music-player.git"
+  },
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test/music-library.test.js",
+    "pack": "electron-builder --dir",
+    "dist": "electron-builder --win nsis",
+    "publish": "electron-builder --win nsis --publish always"
+  },
+  "dependencies": {
+    "electron-updater": "^6.6.2"
+  },
+  "devDependencies": {
+    "electron": "^39.2.7",
+    "electron-builder": "^26.0.12"
+  },
+  "build": {
+    "appId": "com.kiril.vkmusicplayer",
+    "productName": "Моя музыка",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "music-library.js",
+      "src/**/*",
+      "package.json"
+    ],
+    "asar": true,
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "MoyaMuzyka-Setup-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Моя музыка"
+    },
+    "generateUpdatesFilesForAllChannels": true,
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "pipindraa",
+        "repo": "vk-music-player"
+      }
+    ]
+  }
+}
