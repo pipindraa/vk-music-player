@@ -415,7 +415,8 @@ function setUpdateUI(patch = {}) {
     downloading: `Скачивание… ${s.percent || 0}%`,
     downloaded: `v${s.version} готова к установке`,
     dev: 'Dev-режим: автообновление в .exe',
-    error: `Ошибка: ${s.message || 'не удалось проверить'}`,
+    // Репозиторий приватный: GitHub отвечает 404 без токена, это не поломка.
+    error: /404/.test(s.message || '') ? 'Репозиторий приватный — проверяйте релизы вручную' : `Ошибка: ${s.message || 'не удалось проверить'}`,
   };
   if (label) label.textContent = map[s.state] || s.state;
   if (prog) prog.hidden = s.state !== 'downloading';
@@ -425,7 +426,7 @@ function setUpdateUI(patch = {}) {
     // Репозиторий приватный — автоскачивание может не работать, тогда ведём на страницу релизов.
     const manual = s.state === 'error';
     action.hidden = !['available', 'downloaded', 'error'].includes(s.state);
-    action.textContent = s.state === 'downloaded' ? 'Установить' : manual ? 'Скачать вручную' : 'Скачать';
+    action.textContent = s.state === 'downloaded' ? 'Установить' : manual ? 'Открыть релизы' : 'Скачать';
     action.disabled = false;
   }
 }
