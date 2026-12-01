@@ -54,13 +54,12 @@ button { color: inherit; border: 0; cursor: pointer; }
 .search-box { width:min(390px, 40vw); display:flex; align-items:center; gap:8px; background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:8px 11px; color:var(--muted); }
 .search-box input { flex:1; min-width:0; color:var(--text); background:transparent; outline:0; border:0; }
 .search-box input::placeholder { color:var(--muted-2); }.search-box kbd { color:var(--muted-2); font-size:10px; border:1px solid var(--line); border-radius:4px; padding:2px 4px; }
-.hero-card { display:flex; align-items:center; gap:22px; min-height:205px; padding:28px; border-radius:17px; background:linear-gradient(120deg, #1d2b51 0%, #172033 52%, #171c29 100%); box-shadow:var(--shadow); overflow:hidden; }
+.hero-card { display:flex; align-items:center; gap:20px; min-height:150px; padding:22px 26px; border-radius:17px; background:linear-gradient(120deg, #1d2b51 0%, #172033 52%, #171c29 100%); box-shadow:var(--shadow); overflow:hidden; }
 .hero-art, .current-art { display:grid; place-items:center; flex:none; background:linear-gradient(140deg,#6e8fff,#8270e7); color:white; box-shadow:0 15px 35px #0004; }
-.hero-art { width:148px; height:148px; border-radius:14px; font-size:66px; }.hero-art span { transform:rotate(-9deg); }
+.hero-art { width:108px; height:108px; border-radius:13px; font-size:48px; }.hero-art span { transform:rotate(-9deg); }
 .hero-copy { flex:1; min-width:0; }.eyebrow { color:#9bb5ff; font-size:10px; letter-spacing:.14em; font-weight:700; }
-h1 { margin:5px 0 4px; font-size:34px; letter-spacing:-.03em; }.hero-copy p { color:#b3bfd4; margin:0 0 18px; }
-.hero-actions { display:flex; gap:9px; }.primary-button, .secondary-button { border-radius:9px; padding:9px 14px; font-weight:600; }.primary-button { background:var(--accent); color:#fff; }.primary-button:hover { background:var(--accent-2); }.secondary-button { background:#ffffff12; color:#dbe5ff; }.secondary-button:hover { background:#ffffff1e; }
-.hero-stat { align-self:flex-start; color:var(--muted); text-align:right; font-size:11px; }.hero-stat strong { display:block; color:var(--text); font-size:23px; }.hero-stat span { display:block; margin-top:2px; }
+h1 { margin:3px 0 2px; font-size:28px; letter-spacing:-.03em; }.hero-copy p { color:#b3bfd4; margin:0 0 12px; font-size:13px; }
+.hero-actions { display:flex; gap:9px; align-items:center; }.primary-button, .secondary-button { border-radius:9px; padding:9px 14px; font-weight:600; }.primary-button { background:var(--accent); color:#fff; }.primary-button:hover { background:var(--accent-2); }.secondary-button { background:#ffffff12; color:#dbe5ff; }.secondary-button:hover { background:#ffffff1e; }
 .toolbar { display:flex; justify-content:space-between; align-items:center; padding:27px 2px 16px; border-bottom:1px solid var(--line); }.tabs { display:flex; gap:21px; }.tab { background:transparent; color:var(--muted); padding:0 0 10px; position:relative; }.tab.active { color:var(--text); }.tab.active::after { content:""; position:absolute; left:0; right:0; bottom:-17px; height:2px; border-radius:2px; background:var(--accent); }
 .sort-control { display:flex; align-items:center; gap:8px; color:var(--muted); font-size:12px; }.sort-control select { color:var(--text); background:var(--panel); border:1px solid var(--line); padding:6px 8px; border-radius:7px; outline:0; }
 .section-heading { display:flex; align-items:end; justify-content:space-between; padding:24px 2px 10px; }.section-heading h2 { margin:0; font-size:19px; }.section-heading span { color:var(--muted); font-size:12px; }.text-button { background:transparent; color:var(--accent-2); font-size:12px; }
@@ -111,3 +110,46 @@ body.light { color-scheme:light; --bg:#edf1f7; --panel:#fff; --panel-2:#f0f3f8; 
 .update-card .vk-meta{min-height:0;margin:0 0 8px}
 
 .modal-hint{color:var(--muted-2);font-size:12px;line-height:1.5;margin:0 0 16px}
+
+.vk-advanced{margin-top:12px}
+.vk-advanced summary{color:var(--muted);font-size:12px;cursor:pointer;user-select:none}
+.vk-advanced[open] summary{margin-bottom:10px}
+
+.hero-note{color:var(--muted-2);font-size:11px;margin-left:auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:45%}
+
+/* ---- Маленький плеер --------------------------------------------------- */
+.mini-topline, .mini-progress, .mini-queue-toggle { display:none; }
+.mini-topline { gap:6px; justify-content:flex-end; }
+.mini-icon { background:transparent; color:var(--muted); padding:4px 6px; border-radius:7px; font-size:14px; }
+.mini-icon:hover { color:var(--text); background:var(--panel-3); }
+.mini-progress { height:3px; border-radius:3px; background:#ffffff14; overflow:hidden; }
+.mini-progress div { height:100%; width:0; background:var(--accent); transition:width .2s linear; }
+
+body.mini .app-shell { grid-template-columns:1fr; }
+body.mini .sidebar, body.mini .content { display:none; }
+body.mini .now-playing { border-left:0; padding:12px 14px 14px; }
+body.mini .mini-topline { display:flex; }
+body.mini .mini-progress { display:block; margin:2px 0 10px; }
+body.mini .mini-queue-toggle { display:inline-flex; }
+body.mini .now-playing-heading { font-size:10px; }
+body.mini .current-art { max-width:220px; max-height:220px; font-size:64px; margin:10px auto 10px; }
+body.mini .current-info strong { font-size:14px; }
+body.mini .player-controls { gap:12px; margin:14px 0 10px; }
+body.mini .volume-wrap { margin:10px 2px 12px; }
+body.mini .queue-list { max-height:0; opacity:0; overflow:hidden; transition:max-height .18s ease, opacity .18s ease; }
+body.mini.queue-open .queue-list { max-height:220px; opacity:1; overflow:auto; }
+body.mini .queue-heading { padding-bottom:6px; }
+
+/* ---- Обложки плейлистов ------------------------------------------------ */
+.playlist-item { gap:9px; }
+.playlist-cover { width:26px; height:26px; flex:none; border-radius:6px; display:grid; place-items:center; font-size:11px; color:#dfe7ff; background:linear-gradient(140deg,#324976,#39405f); overflow:hidden; }
+.playlist-cover img { width:100%; height:100%; object-fit:cover; display:block; }
+.playlist-item .playlist-name { flex:1; min-width:0; }
+
+body.mini { min-width: 320px; }
+
+body.mini.queue-open .current-art { max-width:118px; max-height:118px; font-size:38px; margin:6px auto 8px; }
+body.mini.queue-open .current-info strong { font-size:13px; }
+body.mini.queue-open .player-controls { margin:9px 0 7px; }
+body.mini.queue-open .volume-wrap { margin:6px 2px 8px; }
+body.mini.queue-open .queue-list { max-height:236px; }

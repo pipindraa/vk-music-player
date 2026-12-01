@@ -205,6 +205,23 @@ class CoverCache {
     }
   }
 
+  // Только кэш, без обращения к сети: нужно, чтобы быстро найти обложку
+  // для плейлиста среди его треков.
+  async peek(artist, title) {
+    const index = await this.load();
+    const key = CoverCache.key(artist, title);
+    const cached = index[key];
+    if (!cached) return null;
+    const file = path.join(this.directory, cached.file);
+    try {
+      await fs.access(file);
+      return { file, artist: cached.artist, album: cached.album, cached: true };
+    } catch {
+      delete index[key];
+      return null;
+    }
+  }
+
   async get(artist, title) {
     const index = await this.load();
     const key = CoverCache.key(artist, title);

@@ -75,14 +75,55 @@ function visibleTracks() {
   return source;
 }
 
+function pluralTracks(count) {
+  const mod100 = count % 100;
+  const mod10 = count % 10;
+  if (mod100 >= 11 && mod100 <= 14) return 'треков';
+  if (mod10 === 1) return 'трек';
+  if (mod10 >= 2 && mod10 <= 4) return 'трека';
+  return 'треков';
+}
+
+function sectionTitle() {
+  if (state.playlist) return state.playlist;
+  if (state.view === 'recent') return 'Недавно слушали';
+  if (state.view === 'favorites') return 'Любимые треки';
+  if (state.filter === 'myMusic') return 'Моя музыка';
+  if (state.filter === 'playlist') return 'Плейлисты';
+  return 'Все треки';
+}
+
 function updateHeader(tracks) {
-  const title = state.playlist || (state.view === 'recent' ? 'Недавно слушали' : state.view === 'favorites' ? 'Любимые треки' : state.filter === 'myMusic' ? 'Моя музыка' : state.filter === 'playlist' ? 'Плейлисты' : 'Все треки');
+  const title = sectionTitle();
+  const eyebrow = $('#hero-eyebrow');
   $('#current-section').textContent = title;
   $('#list-title').textContent = title;
   $('#list-meta').textContent = `${tracks.length} ${tracks.length === 1 ? 'композиция' : tracks.length < 5 ? 'композиции' : 'композиций'}`;
-  $('#hero-title').textContent = state.playlist || (state.view === 'favorites' ? 'Любимые треки' : 'Моя музыка');
-  $('#hero-subtitle').textContent = state.library ? `${state.library.uniqueTracks.length} треков · ${state.library.root}` : 'Сканируем локальную коллекцию…';
-  $('#track-count').textContent = state.library?.uniqueTracks.length || 0;
+  $('#hero-title').textContent = title;
+  // Считаем только текущий раздел: «Моя музыка» — это не вся библиотека,
+  // плейлисты (в том числе чужие) в неё не входят.
+  const total = state.library ? tracks.length : 0;
+  if (state.library) {
+    const kind = state.playlist
+      ? 'плейлист'
+      : state.view === 'recent'
+        ? 'история'
+        : state.view === 'favorites'
+          ? 'любимые'
+          : state.filter === 'myMusic'
+            ? 'ваша коллекция ВК'
+            : state.filter === 'playlist'
+              ? 'подборки'
+              : 'вся библиотека';
+    $('#hero-subtitle').textContent = state.search
+      ? `${total} ${pluralTracks(total)} по запросу «${state.search.trim()}»`
+      : `${total} ${pluralTracks(total)} · ${kind}`;
+    $('#hero-note').textContent = state.library.root;
+  } else {
+    $('#hero-subtitle').textContent = 'Сканируем локальную коллекцию…';
+    if ($('#hero-note')) $('#hero-note').textContent = '';
+  }
+  if (eyebrow) eyebrow.textContent = state.playlist ? 'ПЛЕЙЛИСТ' : 'ВАША БИБЛИОТЕКА';
   $('#clear-search').hidden = !state.search;
   // Показываем в селекторе фактическую сортировку (в «Моя музыка» по умолчанию — как в ВК).
   const select = $('#sort-select');
@@ -97,11 +138,19 @@ function updateHeader(tracks) {
   }
 }
 
+function playlistCoverMarkup(name) {
+  const url = state.covers.get(`playlist\u0000${name}`);
+  if (url) return `<span class="playlist-cover"><img src="${url}" alt="" loading="lazy" draggable="false"></span>`;
+  const initial = (name || '?').trim().charAt(0).toUpperCase();
+  return `<span class="playlist-cover art-placeholder"><span>${escapeHtml(initial || '♫')}</span></span>`;
+}
+
 function renderSidebar() {
   const nav = $('#playlist-nav');
   nav.innerHTML = (state.library?.playlists || []).map((playlist) => `
     <button class="playlist-item ${state.playlist === playlist.name ? 'active' : ''}" data-playlist="${escapeHtml(playlist.name)}">
-      <span>${escapeHtml(playlist.name)}</span><small>${playlist.count}</small>
+      ${playlistCoverMarkup(playlist.name)}
+      <span class="playlist-name">${escapeHtml(playlist.name)}</span><small>${playlist.count}</small>
     </button>`).join('');
   nav.querySelectorAll('[data-playlist]').forEach((button) => button.addEventListener('click', () => {
     state.playlist = button.dataset.playlist;
@@ -110,6 +159,65 @@ function renderSidebar() {
     document.querySelectorAll('.nav-item').forEach((item) => item.classList.remove('active'));
     render();
   }));
+  queuePlaylistCovers();
+}
+
+// Обложка плейлиста — обложка одного из его треков: у плейлистов нет
+// собственного artwork, поэтому лицо подборки задаёт первая композиция
+// с найденной картинкой. Если у первого трека обложки нет, пробуем следующие.
+function queuePlaylistCovers() {
+  if (!state.library) return;
+  for (const playlist of state.library.playlists || []) {
+    const key = `playlist\u0000${playlist.name}`;
+    if (state.covers.has(key) || state.coverMisses?.has(key)) continue;
+    if (state.coverQueue.some((item) => item.playlistKey === key)) continue;
+    const tracks = state.library.tracks.filter((item) => item.playlist === playlist.name);
+    if (!tracks.length) continue;
+    // Сначала тот трек, чья обложка уже загружена в этой сессии.
+    const known = tracks.find((item) => state.covers.has(coverKey(item)));
+    if (known) {
+      const url = state.covers.get(coverKey(known));
+      state.covers.set(key, url);
+      applyPlaylistCover(key, url);
+      continue;
+    }
+    state.coverQueue.push({
+      ...tracks[0],
+      id: `playlist:${playlist.name}`,
+      playlistKey: key,
+      playlistCandidates: tracks.slice(0, 5),
+      playlistIndex: 0,
+    });
+  }
+  pumpCovers();
+  requestPlaylistCovers();
+}
+
+// Плейлист без обложки в сессии: просим main-процесс поискать её в кэше
+// и, если нужно, в каталогах по трекам этой подборки.
+let playlistCoverJob = null;
+function requestPlaylistCovers() {
+  if (playlistCoverJob) return;
+  playlistCoverJob = (async () => {
+    const missing = (state.library?.playlists || []).filter((playlist) => {
+      const key = `playlist\u0000${playlist.name}`;
+      return !state.covers.has(key) && !state.coverMisses?.has(key);
+    });
+    for (const playlist of missing) {
+      const key = `playlist\u0000${playlist.name}`;
+      try {
+        const result = await window.musicAPI.getPlaylistCover(playlist.name);
+        if (result?.url) {
+          state.covers.set(key, result.url);
+          applyPlaylistCover(key, result.url);
+        } else {
+          (state.coverMisses ||= new Set()).add(key);
+        }
+      } catch {
+        (state.coverMisses ||= new Set()).add(key);
+      }
+    }
+  })().finally(() => { playlistCoverJob = null; });
 }
 
 function artMarkup(track, className = 'mini-art') {
@@ -166,14 +274,19 @@ function pumpCovers() {
   const CONCURRENCY = 4;
   while (state.coverBusy < CONCURRENCY && state.coverQueue.length) {
     const track = state.coverQueue.shift();
-    const key = coverKey(track);
+    const key = track.playlistKey || coverKey(track);
     if (state.covers.has(key)) continue;
     state.coverBusy += 1;
     window.musicAPI.getCover(track.artist, track.title)
       .then((result) => {
         if (result?.url) {
           state.covers.set(key, result.url);
-          applyCoverToDom(track, result.url);
+          if (track.playlistKey) applyPlaylistCover(track.playlistKey, result.url);
+          else applyCoverToDom(track, result.url);
+        } else if (track.playlistCandidates && track.playlistIndex + 1 < track.playlistCandidates.length) {
+          // Обложки первого трека нет — пробуем следующий из того же плейлиста.
+          const next = track.playlistCandidates[track.playlistIndex + 1];
+          state.coverQueue.push({ ...next, id: track.id, playlistKey: track.playlistKey, playlistCandidates: track.playlistCandidates, playlistIndex: track.playlistIndex + 1 });
         } else {
           (state.coverMisses ||= new Set()).add(key);
         }
@@ -183,6 +296,16 @@ function pumpCovers() {
         state.coverBusy -= 1;
         pumpCovers();
       });
+  }
+}
+
+function applyPlaylistCover(key, url) {
+  const name = key.split('\u0000')[1];
+  const node = [...document.querySelectorAll('[data-playlist]')].find((item) => item.dataset.playlist === name);
+  const cover = node?.querySelector('.playlist-cover');
+  if (cover) {
+    cover.classList.remove('art-placeholder');
+    cover.innerHTML = `<img src="${url}" alt="" loading="lazy" draggable="false">`;
   }
 }
 
@@ -353,6 +476,37 @@ function nextTrack(direction = 1) {
   playTrackById(source[(index + direction + source.length) % source.length].id, source);
 }
 
+// ---- Маленький плеер ------------------------------------------------------
+// Режим только для прослушивания: окно сжимается до размеров плеера, полный
+// набор разделов прячется, очередь открывается по кнопке.
+
+function setMini(enabled) {
+  document.body.classList.toggle('mini', enabled);
+  if (!enabled) document.body.classList.remove('queue-open');
+  localStorage.setItem('miniPlayer', enabled ? '1' : '0');
+  if (enabled && state.current) {
+    $('#current-title').textContent = state.current.title;
+    $('#current-artist').textContent = state.current.artist;
+  }
+  window.musicAPI.setMini?.(enabled).catch(() => {});
+}
+
+function initMini() {
+  const saved = localStorage.getItem('miniPlayer') === '1';
+  if (saved) setMini(true);
+  $('#mini-toggle')?.addEventListener('click', () => setMini(true));
+  $('#mini-back')?.addEventListener('click', () => setMini(false));
+  // В маленьком режиме кнопка темы тоже запоминает выбор.
+  $('#mini-theme')?.addEventListener('click', toggleTheme);
+  $('#mini-queue-toggle')?.addEventListener('click', () => document.body.classList.toggle('queue-open'));
+  document.addEventListener('keydown', (event) => {
+    // Esc в маленьком режиме сначала закрывает очередь, потом разворачивает плеер.
+    if (event.key !== 'Escape' || !document.body.classList.contains('mini')) return;
+    if (document.body.classList.contains('queue-open')) document.body.classList.remove('queue-open');
+    else setMini(false);
+  });
+}
+
 async function loadLibrary(libraryPath) {
   $('#track-list').innerHTML = '<div class="loading-state"><div class="spinner"></div><span>Читаем музыку с диска…</span></div>';
   try {
@@ -386,7 +540,11 @@ $('#next-track').addEventListener('click', () => nextTrack(1));
 $('#clear-queue').addEventListener('click', () => { state.queue = []; renderQueue(); });
 $('#refresh-library').addEventListener('click', () => loadLibrary());
 $('#choose-folder').addEventListener('click', async () => { const folder = await window.musicAPI.chooseFolder(); if (folder) loadLibrary(folder); });
-$('#theme-toggle').addEventListener('click', () => { document.body.classList.toggle('light'); localStorage.setItem('theme', document.body.classList.contains('light') ? 'light' : 'dark'); });
+function toggleTheme() {
+  document.body.classList.toggle('light');
+  localStorage.setItem('theme', document.body.classList.contains('light') ? 'light' : 'dark');
+}
+$('#theme-toggle').addEventListener('click', toggleTheme);
 $('#normalize-toggle')?.addEventListener('click', () => {
   state.normalize = !state.normalize;
   localStorage.setItem('normalizeLoudness', state.normalize ? '1' : '0');
@@ -403,7 +561,14 @@ audio.addEventListener('play', () => { $('#toggle-play').textContent = '❚❚';
 audio.addEventListener('pause', () => { $('#toggle-play').textContent = '▶'; renderTracks(); });
 audio.addEventListener('ended', () => nextTrack(1));
 audio.addEventListener('loadedmetadata', () => { $('#total-time').textContent = formatTime(audio.duration); $('#progress').value = 0; });
-audio.addEventListener('timeupdate', () => { $('#current-time').textContent = formatTime(audio.currentTime); $('#progress').value = audio.duration ? (audio.currentTime / audio.duration) * 100 : 0; });
+audio.addEventListener('timeupdate', () => {
+  $('#current-time').textContent = formatTime(audio.currentTime);
+  const percent = audio.duration ? (audio.currentTime / audio.duration) * 100 : 0;
+  $('#progress').value = percent;
+  // Тонкая полоска видна и в маленьком режиме — по ней понятно, сколько осталось.
+  const miniBar = $('#mini-progress-bar');
+  if (miniBar) miniBar.style.width = `${percent}%`;
+});
 $('#progress').addEventListener('input', (event) => { if (audio.duration) audio.currentTime = (Number(event.target.value) / 100) * audio.duration; });
 $('#volume').addEventListener('input', (event) => {
   audio.volume = Number(event.target.value);
@@ -597,7 +762,7 @@ function setVkUI(patch = {}) {
   if (!state.vk.hasToken) {
     label.textContent = 'Не подключён';
     meta.textContent = 'Добавляйте треки в «Мою музыку» ВК — плеер подхватит их сам.';
-    connect.title = 'Ввести токен ВК';
+    connect.title = 'Войти в ВК';
     connect.disabled = state.vk.syncing;
     sync.textContent = 'Подключить ВК';
     sync.classList.remove('secondary-button');
@@ -605,7 +770,7 @@ function setVkUI(patch = {}) {
     sync.disabled = state.vk.syncing;
   } else {
     label.textContent = state.vk.syncing ? 'Синхронизация…' : 'Подключён';
-    connect.title = 'Заменить токен ВК';
+    connect.title = 'Выйти из ВК';
     connect.disabled = state.vk.syncing;
     sync.textContent = 'Синхронизировать';
     sync.disabled = state.vk.syncing;
@@ -623,7 +788,7 @@ function setVkUI(patch = {}) {
         ? `Последняя синхронизация: ${parts.join(', ')}`
         : `Всё на месте · ${formatSyncMoment(at)}`;
     } else {
-      meta.textContent = 'Токен сохранён, синхронизация ещё не запускалась.';
+      meta.textContent = 'Сессия ВК активна, синхронизация ещё не запускалась.';
     }
   }
   if (progress) progress.hidden = !state.vk.syncing;
@@ -637,16 +802,59 @@ function openVkModal() {
   const status = $('#vk-modal-status');
   status.className = 'modal-status';
   status.textContent = state.vk.hasToken
-    ? `Подключено: ${state.vk.tokenHint}. Вставьте новый токен, чтобы заменить.`
-    : 'Токен можно получить и заменить в любой момент.';
+    ? 'Вход в ВК выполнен на этом компьютере. Можно входить заново или отключить сессию.'
+    : 'Вход выполняется в отдельном окне ВКонтакте. Логин и пароль плееру не передаются.';
   const input = $('#vk-token-input');
-  input.value = '';
-  setTimeout(() => input.focus(), 30);
+  if (input) input.value = '';
 }
 
 function closeVkModal() {
   const modal = $('#vk-modal');
   if (modal) modal.hidden = true;
+}
+
+async function startVkLogin() {
+  const status = $('#vk-modal-status');
+  const button = $('#vk-login-start');
+  if (!status || !button) return;
+  button.disabled = true;
+  status.className = 'modal-status';
+  status.textContent = 'Открываю окно ВКонтакте… Войдите в свой аккаунт.';
+  try {
+    const result = await window.musicAPI.vkLogin();
+    if (result?.state === 'ok') {
+      status.className = 'modal-status ok';
+      status.textContent = `Готово: ВК отдаёт ${result.total} записей. Плеер теперь сам обновляет доступ.`;
+      setVkUI({
+        hasToken: true,
+        hasSession: true,
+        tokenHint: 'сессия ВК',
+        status: `В ВК ${result.total} записей`,
+      });
+      setTimeout(() => {
+        closeVkModal();
+        // Сразу подтягиваем новые треки — это первое, чего ждёт пользователь.
+        runVkSync();
+      }, 900);
+    } else if (result?.state === 'cancelled') {
+      status.className = 'modal-status';
+      status.textContent = 'Вход отменён — сессия ВК не изменилась.';
+    } else {
+      status.className = 'modal-status error';
+      status.textContent = result?.message || 'Не удалось войти в ВК.';
+    }
+  } catch (error) {
+    status.className = 'modal-status error';
+    status.textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function logoutVk() {
+  await window.musicAPI.vkLogout?.();
+  setVkUI({ hasToken: false, hasSession: false, tokenHint: '', lastSync: null, status: '' });
+  closeVkModal();
 }
 
 async function saveVkToken() {
@@ -722,23 +930,36 @@ async function runVkSync() {
 }
 
 function bindVkEvents() {
-  $('#vk-connect')?.addEventListener('click', openVkModal);
+  // Шестерёнка: без сессии — вход, с сессией — выход из ВК.
+  $('#vk-connect')?.addEventListener('click', () => {
+    if (state.vk.hasToken) logoutVk();
+    else openVkModal();
+  });
   // Одна кнопка: без токена открывает подключение, с токеном запускает синхронизацию.
   $('#vk-sync')?.addEventListener('click', runVkSync);
+  $('#vk-login-start')?.addEventListener('click', startVkLogin);
   $('#vk-modal-close')?.addEventListener('click', closeVkModal);
   $('#vk-modal-cancel')?.addEventListener('click', closeVkModal);
   $('#vk-open-auth')?.addEventListener('click', () => window.musicAPI.vkOpenAuth?.());
   $('#vk-token-save')?.addEventListener('click', saveVkToken);
-  $('#vk-token-clear')?.addEventListener('click', async () => {
-    await window.musicAPI.vkClearToken();
-    setVkUI({ hasToken: false, tokenHint: '', lastSync: null, status: '' });
-    closeVkModal();
-  });
+  $('#vk-token-clear')?.addEventListener('click', logoutVk);
   $('#vk-modal')?.addEventListener('click', (event) => {
     if (event.target.id === 'vk-modal') closeVkModal();
   });
   document.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape' && !$('#vk-modal')?.hidden) closeVkModal();
+    if (event.key === 'Escape' && !$('#vk-modal')?.hidden) {
+      closeVkModal();
+      window.musicAPI.vkLoginCancel?.();
+    }
+  });
+
+  window.musicAPI.onVkLoginStatus?.((payload) => {
+    if (!payload) return;
+    const status = $('#vk-modal-status');
+    if (payload.stage === 'probe-failed' && status) {
+      status.className = 'modal-status';
+      status.textContent = 'ВК пустил в аккаунт, но не выдал доступ к музыке. Попробуйте войти ещё раз.';
+    }
   });
 
   window.musicAPI.onVkSyncStatus?.((payload) => {
@@ -790,4 +1011,5 @@ updateNormalizeButton();
 initLoudness();
 initUpdates();
 initVk();
+initMini();
 window.musicAPI.getSettings().then(({ libraryPath }) => loadLibrary(libraryPath));

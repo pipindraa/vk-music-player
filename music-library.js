@@ -95,34 +95,26 @@ function dedupeTracks(tracks) {
   const out = [];
   for (const track of tracks) {
     const key = displayKey(track.artist, track.title);
-    const prev = seen.get(key);
-    if (prev) {
-      // Отдаём предпочтение оригиналу из «Моя музыка», а не копии из плейлиста:
-      // у оригинала есть позиция в порядке ВК.
-      const prevRank = prev.collection === 'myMusic' ? 0 : 1;
-      const trackRank = track.collection === 'myMusic' ? 0 : 1;
-      if (trackRank < prevRank || (trackRank === prevRank && titleQuality(track.title) > titleQuality(prev.title))) {
-        const addedOrder = prev.addedOrder;
-        const index = out.indexOf(prev);
-        Object.assign(prev, {
-          artist: track.artist,
-          title: track.title,
-          rawArtist: track.rawArtist,
-          rawTitle: track.rawTitle,
-          filePath: track.filePath,
-          url: track.url,
-          fileName: track.fileName,
-          relativePath: track.relativePath,
-          playlist: track.playlist,
-          collection: track.collection,
-          addedOrder: track.addedOrder ?? addedOrder,
-        });
-        if (index !== -1) out[index] = prev;
-      }
+    const index = seen.get(key);
+    if (index === undefined) {
+      seen.set(key, out.length);
+      out.push(track);
       continue;
     }
-    seen.set(key, track);
-    out.push(track);
+    // Отдаём предпочтение оригиналу из «Моя музыка», а не копии из плейлиста:
+    // у оригинала есть позиция в порядке ВК.
+    const prev = out[index];
+    const prevRank = prev.collection === 'myMusic' ? 0 : 1;
+    const trackRank = track.collection === 'myMusic' ? 0 : 1;
+    if (trackRank < prevRank || (trackRank === prevRank && titleQuality(track.title) > titleQuality(prev.title))) {
+      // Заменяем запись новой, а не меняем исходный объект: он остаётся в
+      // списке «все вхождения» и принадлежит своему разделу. Иначе файл
+      // «переезжает» в чужой плейлист и попадает в список дважды.
+      out[index] = {
+        ...track,
+        addedOrder: track.addedOrder ?? prev.addedOrder,
+      };
+    }
   }
   return out;
 }

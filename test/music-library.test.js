@@ -42,3 +42,31 @@ test('scans structured VK folders and ignores service files', async () => {
 
   await fs.rm(root, { recursive: true, force: true });
 });
+
+// Один и тот же трек лежит и в «Моей музыке», и в плейлисте. Дубликат должен
+// схлопнуться в uniqueTracks, но не должен переезжать между разделами: раньше
+// дедупликация меняла исходную запись, и трек пропадал из своего плейлиста.
+test('dedupe keeps every occurrence in its own collection', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'vk-player-'));
+  await fs.mkdir(path.join(root, 'Моя музыка'), { recursive: true });
+  await fs.mkdir(path.join(root, 'Плейлисты', 'night-drive'), { recursive: true });
+  await fs.writeFile(path.join(root, 'Моя музыка', 'artist - song.mp3'), 'audio');
+  await fs.writeFile(path.join(root, 'Плейлисты', 'night-drive', 'artist - song.mp3'), 'audio');
+  await fs.writeFile(path.join(root, 'Плейлисты', 'night-drive', 'other - track.mp3'), 'audio');
+
+  const library = await scanLibrary(root);
+  const myMusic = library.tracks.filter((track) => track.collection === 'myMusic');
+  const playlist = library.tracks.filter((track) => track.playlist === 'night-drive');
+
+  assert.equal(myMusic.length, 1);
+  assert.equal(playlist.length, 2);
+  assert.equal(library.tracks.length, 3);
+  assert.equal(new Set(library.tracks.map((track) => track.filePath)).size, 3);
+  assert.equal(library.uniqueTracks.length, 2);
+  assert.deepEqual(
+    library.playlists.map((item) => `${item.name}:${item.count}`),
+    ['Моя музыка:1', 'night-drive:2'],
+  );
+
+  await fs.rm(root, { recursive: true, force: true });
+});

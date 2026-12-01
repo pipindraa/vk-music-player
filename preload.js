@@ -8,6 +8,8 @@ contextBridge.exposeInMainWorld('musicAPI', {
   chooseFolder: () => ipcRenderer.invoke('library:choose'),
   openInExplorer: (filePath) => ipcRenderer.invoke('library:open-folder', filePath),
   getCover: (artist, title) => ipcRenderer.invoke('covers:get', artist, title),
+  getPlaylistCover: (name) => ipcRenderer.invoke('covers:playlist', name),
+  setMini: (enabled) => ipcRenderer.invoke('window:set-mini', enabled),
   getLoudness: () => ipcRenderer.invoke('loudness:get'),
   setLoudness: (entries) => ipcRenderer.invoke('loudness:set', entries),
   getVersion: () => ipcRenderer.invoke('app:version'),
@@ -22,6 +24,9 @@ contextBridge.exposeInMainWorld('musicAPI', {
   },
   vkSetToken: (token) => ipcRenderer.invoke('vk:token-set', token),
   vkClearToken: () => ipcRenderer.invoke('vk:token-clear'),
+  vkLogin: () => ipcRenderer.invoke('vk:login'),
+  vkLoginCancel: () => ipcRenderer.invoke('vk:login-cancel'),
+  vkLogout: () => ipcRenderer.invoke('vk:logout'),
   vkPreview: () => ipcRenderer.invoke('vk:sync-preview'),
   vkSync: () => ipcRenderer.invoke('vk:sync'),
   vkSyncCovers: () => ipcRenderer.invoke('vk:sync-covers'),
@@ -34,6 +39,11 @@ contextBridge.exposeInMainWorld('musicAPI', {
     const listener = (_event, payload) => handler(payload);
     ipcRenderer.on('vk:sync-status', listener);
     return () => ipcRenderer.removeListener('vk:sync-status', listener);
+  },
+  onVkLoginStatus: (handler) => {
+    const listener = (_event, payload) => handler(payload);
+    ipcRenderer.on('vk:login-status', listener);
+    return () => ipcRenderer.removeListener('vk:login-status', listener);
   },
   onVkLibraryChanged: (handler) => {
     const listener = (_event, payload) => handler(payload);

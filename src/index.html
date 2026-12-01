@@ -68,20 +68,21 @@
           <kbd>Ctrl K</kbd>
         </label>
         <button class="round-button" id="theme-toggle" title="Переключить тему">☼</button>
+        <button class="round-button" id="mini-toggle" title="Маленький плеер">⤡</button>
       </header>
 
       <section class="hero-card">
         <div class="hero-art" id="hero-art"><span>♫</span></div>
         <div class="hero-copy">
-          <span class="eyebrow">ВАША БИБЛИОТЕКА</span>
+          <span class="eyebrow" id="hero-eyebrow">ВАША БИБЛИОТЕКА</span>
           <h1 id="hero-title">Моя музыка</h1>
           <p id="hero-subtitle">Сканируем локальную коллекцию…</p>
           <div class="hero-actions">
             <button class="primary-button" id="play-all">▶ Слушать всё</button>
             <button class="secondary-button" id="shuffle-all">⤨ Перемешать</button>
+            <span class="hero-note" id="hero-note"></span>
           </div>
         </div>
-        <div class="hero-stat"><strong id="track-count">0</strong><span>уникальных треков</span></div>
       </section>
 
       <section class="toolbar">
@@ -112,6 +113,8 @@
     </main>
 
     <aside class="now-playing" aria-label="Сейчас играет">
+      <div class="mini-topline"><button class="mini-icon" id="mini-back" title="Развернуть плеер">⤢</button><button class="mini-icon" id="mini-theme" title="Тема">☼</button></div>
+      <div class="mini-progress"><div id="mini-progress-bar"></div></div>
       <div class="now-playing-heading"><span>Сейчас играет</span><button class="icon-button" id="clear-queue" title="Очистить очередь">×</button></div>
       <div class="current-art" id="current-art"><span>♫</span></div>
       <div class="current-info"><strong id="current-title">Ничего не играет</strong><span id="current-artist">Выберите трек в списке</span></div>
@@ -120,6 +123,7 @@
         <button class="player-button" id="previous-track" title="Предыдущий (Ctrl+←)">⏮</button>
         <button class="play-button" id="toggle-play" title="Воспроизвести (Пробел)">▶</button>
         <button class="player-button" id="next-track" title="Следующий (Ctrl+→)">⏭</button>
+        <button class="player-button mini-queue-toggle" id="mini-queue-toggle" title="Очередь">☰</button>
       </div>
       <div class="progress-wrap"><span id="current-time">0:00</span><input id="progress" type="range" min="0" max="100" value="0"><span id="total-time">0:00</span></div>
       <div class="volume-wrap"><span>⌁</span><input id="volume" type="range" min="0" max="1" step="0.01" value="0.8"><span>🔊</span></div>
@@ -138,24 +142,24 @@
         </div>
         <button class="icon-button" id="vk-modal-close" title="Закрыть">×</button>
       </div>
-      <p class="modal-text">Плеер скачает новые треки из вашей «Моей музыки» ВК и возьмёт обложки прямо из VK. Токен хранится только на этом компьютере в файле <code>vk-token.txt</code>.</p>
-      <ol class="modal-steps">
-        <li>Откройте <button class="text-button inline-link" id="vk-open-auth">vkhost.github.io</button>.</li>
-        <li>Выберите <b>Kate Mobile</b> → разрешите доступ → скопируйте строку из адреса после <code>access_token=</code>.</li>
-        <li>Вставьте токен сюда. Логин и пароль никуда не передаются.</li>
-      </ol>
-      <label class="modal-field">
-        <span>Токен</span>
-        <textarea id="vk-token-input" rows="3" placeholder="vk1.a...." spellcheck="false"></textarea>
-      </label>
-      <div class="modal-status" id="vk-modal-status">Токен можно получить и заменить в любой момент.</div>
-      <div class="modal-actions">
-        <button class="secondary-button" id="vk-token-clear">Отключить</button>
-        <div class="modal-actions-right">
-          <button class="secondary-button" id="vk-modal-cancel">Отмена</button>
-          <button class="primary-button" id="vk-token-save">Сохранить и проверить</button>
+      <p class="modal-text">Плеер скачает новые треки из вашей «Моей музыки» ВК и возьмёт обложки прямо из VK. Вход выполняется один раз в окне ВКонтакте — плеер хранит сессию так же, как браузер, и сам обновляет доступ (веб-токены ВК живут 15 минут и без сессии не годятся).</p>
+      <button class="primary-button vk-primary" id="vk-login-start">Войти в ВК</button>
+      <div class="modal-status" id="vk-modal-status">Вход выполняется в отдельном окне ВКонтакте. Логин и пароль плееру не передаются.</div>
+      <details class="vk-advanced">
+        <summary>Вставить токен вручную</summary>
+        <p class="modal-text">Запасной вариант: веб-токен живёт около 15 минут, так что синхронизация будет работать только сразу после вставки.</p>
+        <label class="modal-field">
+          <span>Токен</span>
+          <textarea id="vk-token-input" rows="3" placeholder="vk1.a...." spellcheck="false"></textarea>
+        </label>
+        <div class="modal-actions">
+          <button class="secondary-button" id="vk-token-clear">Отключить</button>
+          <div class="modal-actions-right">
+            <button class="secondary-button" id="vk-modal-cancel">Отмена</button>
+            <button class="primary-button" id="vk-token-save">Сохранить и проверить</button>
+          </div>
         </div>
-      </div>
+      </details>
     </div>
   </div>
 

@@ -1,0 +1,259 @@
+'use strict';
+
+// Вход в ВК внутри плеера.
+//
+// Плеер держит собственную сессию ВК в отдельной партиции куки — так же, как это
+// делает браузер. Пользователь один раз входит через обычную страницу ВК
+// (телефон, почта или QR), после чего доступ уже не истекает: каждый раз, когда
+// нужен токен, он берётся из живой сессии через login.vk.ru/?act=web_token.
+//
+// Почему не просто «вставить токен»: веб-токен ВК живёт ~15 минут и не
+// продлевается (проверено: auth.refreshToken выдаёт новый, но тот умирает вместе
+// с исходным). Пароль плееру не передаётся — окно входа принадлежит ВК.
+
+const { BrowserWindow, session } = require('electron');
+const path = require('node:path');
+const fs = require('node:fs');
+
+// vk.com — единственный клиент, которому ВК отдаёт web_token (остальные
+// приложения vkhost заблокированы).
+const APP_ID = '6287487';
+const LOGIN_URL = 'https://vk.ru/music';
+const TOKEN_PAGE = 'https://vk.ru/blank.html';
+const TOKEN_URL = `https://login.vk.ru/?act=web_token&version=1&app_id=${APP_ID}`;
+const PARTITION = 'persist:vk-session';
+const REFRESH_BEFORE_MS = 60_000;
+
+const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function getVkSession() {
+  return session.fromPartition(PARTITION, { cache: true });
+}
+
+// Живой ли токен: пробуем audio.get. Код 5 — токен истёк.
+async function probeToken(token) {
+  if (!token) return { ok: false, code: 5 };
+  const url = new URL('https://api.vk.com/method/audio.get');
+  url.searchParams.set('count', '1');
+  url.searchParams.set('access_token', token);
+  url.searchParams.set('v', '5.199');
+  try {
+    const response = await fetch(url, {
+      headers: { 'user-agent': 'MoyaMuzyka/1.0 (local music player)' },
+    });
+    const data = await response.json();
+    if (data.error) return { ok: false, code: data.error.error_code, message: data.error.error_msg };
+    return { ok: true, total: data.response?.count ?? 0 };
+  } catch (error) {
+    return { ok: false, code: 0, message: String(error?.message || error) };
+  }
+}
+
+const TOKEN_SCRIPT = `fetch(${JSON.stringify(TOKEN_URL)}, { credentials: 'include' })
+  .then((r) => r.json())
+  .then((j) => JSON.stringify({
+    type: j.type,
+    info: j.error_info || null,
+    token: j.data && j.data.access_token ? j.data.access_token : null,
+    expires: j.data && j.data.expires ? j.data.expires : null,
+    userId: j.data && j.data.user_id ? j.data.user_id : null,
+  }))
+  .catch((e) => JSON.stringify({ type: 'fetch-error', info: String((e && e.message) || e) }))`;
+
+class VkLogin {
+  constructor({ userDataDir, onStatus } = {}) {
+    this.userDataDir = userDataDir;
+    this.onStatus = onStatus || (() => {});
+    this.token = null;
+    this.expiresAt = 0;
+    this.userId = null;
+    this.refreshing = null;
+    this.loginWindow = null;
+    this.loginResolve = null;
+    this.session = getVkSession();
+    this.sessionPath = path.join(userDataDir || '', 'vk-session');
+  }
+
+  // Есть ли уже сессия на диске (пользователь входил раньше).
+  // Именно авторизационные куки: обычные remixlang/remixua ВК ставит и без входа.
+  async restore() {
+    try {
+      return (await this.#hasSessionCookie()) ? 'restored' : 'empty';
+    } catch {
+      return 'empty';
+    }
+  }
+
+  async #hasSessionCookie() {
+    const AUTH_COOKIES = /^(remixsid|remixsid6|remixwebtoken|remixsuid|remixuid)$/;
+    const cookies = await this.session.cookies.get({});
+    return cookies.some((cookie) => AUTH_COOKIES.test(cookie.name) && String(cookie.value || '').length > 8);
+  }
+
+  // Скрытое окно на vk.ru: только из него ВК отдаёт web_token — endpoint
+  // проверяет origin, а куки должны прикладываться автоматически.
+  // Окно временное: иначе оно считается открытым и не даёт приложению закрыться.
+  async #readToken() {
+    const win = new BrowserWindow({
+      show: false,
+      webPreferences: { session: this.session, contextIsolation: true, nodeIntegration: false, spellcheck: false },
+    });
+    win.webContents.setUserAgent(UA);
+    try {
+      win.loadURL(TOKEN_PAGE).catch(() => {});
+
+      // Ждём, пока страница действительно станет vk.ru: иначе origin другой и ВК
+      // ответит wrong origin.
+      const deadline = Date.now() + 15_000;
+      let origin = '';
+      while (Date.now() < deadline) {
+        origin = await win.webContents.executeJavaScript('location.origin').catch(() => '');
+        if (origin === 'https://vk.ru') break;
+        if (win.isDestroyed()) return { type: 'window-closed' };
+        await sleep(250);
+      }
+      if (origin !== 'https://vk.ru') return { type: 'page-error', info: origin || 'no-origin' };
+
+      const raw = await win.webContents.executeJavaScript(TOKEN_SCRIPT, false).catch((error) => JSON.stringify({ type: 'js-error', info: String(error?.message || error) }));
+      try {
+        return JSON.parse(raw);
+      } catch {
+        return { type: 'parse-error', info: String(raw).slice(0, 120) };
+      }
+    } finally {
+      if (!win.isDestroyed()) win.destroy();
+    }
+  }
+
+  // Свежий токен из сессии. Результат кэшируется до истечения.
+  async ensureToken({ force = false } = {}) {
+    if (!force && this.token && Date.now() < this.expiresAt - REFRESH_BEFORE_MS) {
+      return { ok: true, cached: true, token: this.token };
+    }
+    if (this.refreshing) return this.refreshing;
+    this.refreshing = (async () => {
+      const result = await this.#readToken();
+      if (!result?.token) {
+        this.token = null;
+        this.expiresAt = 0;
+        return { ok: false, reason: result?.info || result?.type || 'unknown' };
+      }
+      const probe = await probeToken(result.token);
+      if (!probe.ok) {
+        this.token = null;
+        this.expiresAt = 0;
+        return { ok: false, reason: 'token-rejected', code: probe.code };
+      }
+      this.token = result.token;
+      this.expiresAt = Number(result.expires) * 1000 || Date.now() + 10 * 60_000;
+      this.userId = result.userId || null;
+      return { ok: true, token: this.token, total: probe.total, expiresAt: this.expiresAt };
+    })().finally(() => { this.refreshing = null; });
+    return this.refreshing;
+  }
+
+  // Открывает окно входа ВК. Обещание резолвится, когда сессия станет живой
+  // (или окно закроют).
+  async login() {
+    if (this.loginResolve) return { ok: false, reason: 'already-open' };
+    this.token = null;
+    this.expiresAt = 0;
+
+    const win = new BrowserWindow({
+      width: 520,
+      height: 760,
+      minWidth: 420,
+      minHeight: 560,
+      show: false,
+      autoHideMenuBar: true,
+      title: 'Вход ВКонтакте',
+      backgroundColor: '#ffffff',
+      webPreferences: { session: this.session, contextIsolation: true, nodeIntegration: false, spellcheck: false },
+    });
+    win.setMenuBarVisibility(false);
+    win.webContents.setUserAgent(UA);
+    // ВК открывает вспомогательные окна (подтверждение, помощь) — грузим внутри.
+    win.webContents.setWindowOpenHandler(({ url }) => {
+      if (/^https:\/\/([a-z0-9-]+\.)?vk\.(ru|com)\//.test(url)) {
+        win.loadURL(url).catch(() => {});
+      }
+      return { action: 'deny' };
+    });
+    this.loginWindow = win;
+
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (payload) => {
+        if (settled) return;
+        settled = true;
+        this.loginResolve = null;
+        clearInterval(timer);
+        resolve(payload);
+      };
+      this.loginResolve = finish;
+
+      win.once('ready-to-show', () => win.show());
+
+      const check = async () => {
+        if (settled) return;
+        try {
+          // Пока нет сессионной куки, ВК всё равно ответит unauthorized — незачем
+          // открывать скрытое окно и тратить запросы.
+          if (!(await this.#hasSessionCookie())) return;
+          const result = await this.ensureToken({ force: true });
+          if (result.ok) {
+            finish({ ok: true, total: result.total });
+            if (!win.isDestroyed()) win.close();
+          } else if (result.reason === 'token-rejected') {
+            this.onStatus({ stage: 'probe-failed', code: result.code });
+          }
+        } catch { /* страница ещё не готова — ждём следующий тик */ }
+      };
+
+      // Проверяем сессию после загрузок и по таймеру: VK ID может не менять URL.
+      win.webContents.on('did-finish-load', () => setTimeout(check, 800));
+      const timer = setInterval(() => { if (!win.isDestroyed()) check(); }, 1800);
+
+      win.on('closed', () => {
+        this.loginWindow = null;
+        finish({ ok: false, reason: 'closed' });
+      });
+
+      win.loadURL(LOGIN_URL).catch(() => {});
+    });
+  }
+
+  close() {
+    if (this.loginWindow && !this.loginWindow.isDestroyed()) this.loginWindow.close();
+  }
+
+  // Выход: убираем сессию целиком, чтобы ВК действительно забыл вход.
+  async clear() {
+    this.close();
+    try {
+      await this.session.clearStorageData({ storages: ['cookies', 'localstorage', 'indexdb', 'serviceworkers', 'cachestorage'] });
+    } catch { /* чистим что получилось */ }
+    try {
+      await fs.rm(this.sessionPath, { recursive: true, force: true });
+    } catch { /* папки может не быть */ }
+    this.token = null;
+    this.expiresAt = 0;
+    this.userId = null;
+  }
+
+  // Сохранённый токен из файла (для обратной совместимости с ручной вставкой).
+  // Используется, только если сессии нет.
+  async ensureTokenOrFile(fallbackToken) {
+    const live = await this.ensureToken();
+    if (live.ok) return live;
+    if (fallbackToken) {
+      const probe = await probeToken(fallbackToken);
+      if (probe.ok) return { ok: true, token: fallbackToken, total: probe.total, fromFile: true };
+    }
+    return live;
+  }
+}
+
+module.exports = { VkLogin, probeToken };

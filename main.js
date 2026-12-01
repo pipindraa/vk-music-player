@@ -7,6 +7,7 @@ const { pathToFileURL } = require('node:url');
 const { autoUpdater } = require('electron-updater');
 const { scanLibrary } = require('./music-library');
 const { VkSync } = require('./vk-sync');
+const { VkLogin, probeToken } = require('./vk-login');
 const { CoverCache } = require('./covers');
 const { LoudnessStore } = require('./loudness-store');
 
@@ -25,6 +26,8 @@ let vkSync = null;
 let updateFeedPrivate = null;
 // Синхронизация идёт в фоне: окно может быть закрыто, результат дописываем в settings.
 let syncJob = null;
+// Вход ВК: окно VK ID + сессия в отдельной партиции куки.
+let vkLogin = null;
 
 autoUpdater.autoDownload = false;
 autoUpdater.autoInstallOnAppQuit = true;
@@ -99,12 +102,37 @@ async function saveSettings(settings) {
 
 // Токен ВК лежит в файле рядом с настройками, но в settings.json его не кладём:
 // settings отдаётся в рендерер целиком.
+// Файл — запасной путь для ручной вставки: веб-токен живёт ~15 минут, поэтому
+// основной источник — сессия ВК, которую держит vk-login.js.
 async function readVkToken() {
   try {
     return (await fs.readFile(path.join(app.getPath('userData'), 'vk-token.txt'), 'utf8')).trim();
   } catch {
     return '';
   }
+}
+
+// Токен для запросов: сначала живая сессия ВК, потом файл.
+async function resolveVkToken({ force = false } = {}) {
+  if (vkLogin) {
+    const live = await vkLogin.ensureToken({ force });
+    if (live.ok) return { token: live.token, source: 'session' };
+  }
+  const fileToken = await readVkToken();
+  if (fileToken) return { token: fileToken, source: 'file' };
+  return { token: '', source: 'none' };
+}
+
+// Файл с токеном мог остаться с прошлой версии — веб-токен живёт 15 минут.
+// Чтобы карточка VK не показывала «Подключён» при мёртвом токене, проверяем.
+let fileTokenCheck = { token: '', at: 0, ok: false };
+async function isFileTokenLive() {
+  const token = await readVkToken();
+  if (!token) return false;
+  if (fileTokenCheck.token === token && Date.now() - fileTokenCheck.at < 60_000) return fileTokenCheck.ok;
+  const probe = await probeToken(token);
+  fileTokenCheck = { token, at: Date.now(), ok: probe.ok };
+  return probe.ok;
 }
 
 async function saveVkToken(token) {
@@ -123,6 +151,10 @@ function maskToken(token) {
   if (token.length <= 12) return '••••';
   return `${token.slice(0, 6)}…${token.slice(-4)}`;
 }
+
+// Кэш последнего сканирования библиотеки: обложки плейлистов запрашиваются
+// пачкой, и каждому запросу незачем заново обходить диск.
+let libraryScanCache = { at: 0, path: '', library: null };
 
 // Внутренний релиз VK отдаёт ссылки со сроком жизни, поэтому перед загрузкой
 // список читаем заново, а не храним ссылки с прошлого раза.
@@ -146,13 +178,25 @@ function createSync(libraryRoot) {
 
 async function runVkSync(options = {}) {
   if (syncJob) return syncJob;
-  const token = await readVkToken();
+  const resolved = await resolveVkToken();
+  let token = resolved.token;
   if (!token) return { state: 'no-token' };
   const settings = await readSettings();
   const sync = createSync(settings.libraryPath);
   syncJob = (async () => {
     try {
-      const summary = await sync.run(token, options);
+      let summary;
+      try {
+        summary = await sync.run(token, options);
+      } catch (error) {
+        // Токен сессии мог истечь между запуском и запросом: обновляем и пробуем
+        // ещё раз один раз — пользователю не нужно ничего делать.
+        if (error?.code !== 5 || resolved.source !== 'session') throw error;
+        const fresh = await vkLogin.ensureToken({ force: true });
+        if (!fresh.ok) throw error;
+        token = fresh.token;
+        summary = await sync.run(token, options);
+      }
       await saveSettings({
         ...settings,
         lastVkSync: {
@@ -206,13 +250,19 @@ function createWindow() {
 
 ipcMain.handle('settings:get', async () => {
   const settings = await readSettings();
-  const token = await readVkToken();
+  const fileToken = await readVkToken();
+  const sessionState = vkLogin ? await vkLogin.restore() : 'empty';
+  const hasSession = sessionState === 'restored';
+  // Файл с токеном мог остаться от прошлой версии и уже истечь — тогда
+  // «Подключён» вводил бы в заблуждение.
+  const fileLive = !hasSession && fileToken ? await isFileTokenLive() : false;
   const github = await readGithubToken();
   return {
     libraryPath: settings.libraryPath || DEFAULT_LIBRARY,
     vk: {
-      hasToken: Boolean(token),
-      tokenHint: maskToken(token),
+      hasSession,
+      hasToken: hasSession || fileLive,
+      tokenHint: fileLive ? maskToken(fileToken) : '',
       lastSync: settings.lastVkSync || null,
     },
     updates: {
@@ -225,14 +275,44 @@ ipcMain.handle('settings:get', async () => {
 ipcMain.handle('library:scan', async (_event, requestedPath) => {
   const settings = await readSettings();
   const libraryPath = requestedPath || settings.libraryPath || DEFAULT_LIBRARY;
-  const token = await readVkToken();
   const result = await scanLibrary(libraryPath, {
     // Порядок из синхронизации главнее дампа: он снят с живого ВК.
-    orderPaths: token ? [path.join(app.getPath('userData'), 'vk-order.json')] : [],
+    // Файл локальный, поэтому подключаем его всегда — без входа в ВК он тоже нужен.
+    orderPaths: [path.join(app.getPath('userData'), 'vk-order.json')],
   });
   await saveSettings({ ...settings, libraryPath });
   if (vkSync) vkSync.libraryRoot = libraryPath;
+  libraryScanCache = { at: Date.now(), path: libraryPath, library: result };
   return result;
+});
+
+// Вход в ВК: окно ВК открывается поверх плеера. Результат — готовый токен
+// сессии, поэтому после входа синхронизация доступна сразу.
+ipcMain.handle('vk:login', async () => {
+  if (!vkLogin) return { state: 'error', message: 'Вход ВК недоступен.' };
+  try {
+    const result = await vkLogin.login();
+    if (!result.ok) {
+      return {
+        state: result.reason === 'closed' ? 'cancelled' : 'error',
+        message: result.reason === 'closed' ? '' : 'ВК не подтвердил вход. Попробуйте ещё раз.',
+      };
+    }
+    return { state: 'ok', total: result.total, hasToken: true, tokenHint: 'сессия ВК' };
+  } catch (error) {
+    return { state: 'error', message: error?.message || String(error) };
+  }
+});
+
+ipcMain.handle('vk:login-cancel', () => {
+  if (vkLogin) vkLogin.close();
+  return { state: 'ok' };
+});
+
+ipcMain.handle('vk:logout', async () => {
+  if (vkLogin) await vkLogin.clear();
+  await saveVkToken('');
+  return { state: 'ok' };
 });
 
 ipcMain.handle('vk:token-set', async (_event, token) => {
@@ -264,7 +344,7 @@ ipcMain.handle('vk:token-clear', async () => {
 });
 
 ipcMain.handle('vk:sync-preview', async () => {
-  const token = await readVkToken();
+  const { token } = await resolveVkToken();
   if (!token) return { state: 'no-token' };
   try {
     const settings = await readSettings();
@@ -312,6 +392,55 @@ ipcMain.handle('covers:get', async (_event, artist, title) => {
   }
 });
 
+// Обложка плейлиста: у подборок нет своего artwork, поэтому берём картинку
+// любого трека из неё — сначала из кэша, затем из сети по первым трекам.
+ipcMain.handle('covers:playlist', async (_event, playlistName) => {
+  if (!coverCache) return null;
+  let tracks = [];
+  try {
+    const library = await scannedLibrary();
+    tracks = (library.tracks || []).filter((track) => track.playlist === playlistName);
+  } catch {
+    return null;
+  }
+  if (!tracks.length) return null;
+
+  const cached = await libraryCoverFromCache(tracks);
+  if (cached) return cached;
+
+  // Кэша нет — ищем по первым трекам плейлиста, не дольше нескольких попыток.
+  for (const track of tracks.slice(0, 4)) {
+    const hit = await coverCache.get(track.artist, track.title);
+    if (hit) return { url: `cover://art/${encodeURIComponent(path.basename(hit.file))}`, artist: hit.artist, album: hit.album };
+  }
+  return null;
+});
+
+// Обложки плейлистов просят все подряд при старте; сканировать библиотеку
+// на каждый плейлист незачем — держим результат до изменения каталога.
+async function scannedLibrary() {
+  const settings = await readSettings();
+  const libraryPath = settings.libraryPath || DEFAULT_LIBRARY;
+  const fresh = libraryScanCache.library
+    && libraryScanCache.path === libraryPath
+    && Date.now() - libraryScanCache.at < 120_000;
+  if (fresh) return libraryScanCache.library;
+  const library = await scanLibrary(libraryPath, {
+    orderPaths: [path.join(app.getPath('userData'), 'vk-order.json')],
+  });
+  libraryScanCache = { at: Date.now(), path: libraryPath, library };
+  return library;
+}
+
+async function libraryCoverFromCache(tracks) {
+  if (!coverCache) return null;
+  for (const track of tracks) {
+    const hit = await coverCache.peek(track.artist, track.title);
+    if (hit) return { url: `cover://art/${encodeURIComponent(path.basename(hit.file))}`, artist: hit.artist, album: hit.album };
+  }
+  return null;
+}
+
 ipcMain.handle('loudness:get', async () => {
   if (!loudnessStore) return {};
   return loudnessStore.get();
@@ -323,6 +452,29 @@ ipcMain.handle('loudness:set', async (_event, entries) => {
 });
 
 ipcMain.handle('app:version', () => app.getVersion());
+
+// Маленький режим: окно сжимается до размеров плеера, полный набор разделов
+// скрывается. Обычные размеры запоминаются, чтобы вернуть всё как было.
+let normalBounds = null;
+ipcMain.handle('window:set-mini', (event, enabled) => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  if (!win) return { state: 'error' };
+  if (enabled) {
+    if (!normalBounds) normalBounds = win.getBounds();
+    win.setMinimumSize(320, 470);
+    win.setSize(380, 620, true);
+    win.center();
+  } else {
+    if (normalBounds) {
+      win.setBounds(normalBounds, true);
+      normalBounds = null;
+    } else {
+      win.setSize(1440, 900, true);
+    }
+    win.setMinimumSize(1080, 680);
+  }
+  return { state: 'ok' };
+});
 
 ipcMain.handle('update:check', async () => {
   if (!app.isPackaged) return { state: 'dev', message: 'Автообновление работает только в установленном .exe' };
@@ -431,7 +583,7 @@ ipcMain.handle('update:open-token', async () => {
 });
 
 ipcMain.handle('vk:open-auth', async () => {
-  await shell.openExternal('https://vkhost.github.io/');
+  await shell.openExternal('https://vk.ru/');
   return { state: 'ok' };
 });
 
@@ -445,6 +597,14 @@ app.whenReady().then(() => {
   const cacheDir = path.join(app.getPath('userData'), 'covers');
   coverCache = new CoverCache(cacheDir);
   loudnessStore = new LoudnessStore(app.getPath('userData'));
+  vkLogin = new VkLogin({
+    userDataDir: app.getPath('userData'),
+    onStatus: (payload) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('vk:login-status', payload);
+      }
+    },
+  });
 
   protocol.handle('cover', (request) => {
     const url = new URL(request.url);
@@ -464,10 +624,11 @@ app.whenReady().then(() => {
       if (updateFeedPrivate) setTimeout(() => { autoUpdater.checkForUpdates().catch(() => {}); }, 4000);
     });
   }
-  // Автосинхронизация при запуске: только если токен уже сохранён.
+  // Автосинхронизация при запуске: только если вход в ВК уже выполнен.
+  // Токен не берём из файла — он живёт 15 минут, а сессия ВК живёт до выхода.
   setTimeout(() => {
-    readVkToken().then((token) => {
-      if (!token || syncJob) return;
+    vkLogin.restore().then((state) => {
+      if (state !== 'restored' || syncJob) return;
       runVkSync({ downloadFiles: true }).then((result) => {
         // Перечитывать библиотеку нужно только когда на диске что-то изменилось.
         const changed = result?.state === 'ok' && (result.summary?.downloaded || result.summary?.removed);
