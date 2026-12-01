@@ -462,14 +462,15 @@ ipcMain.handle('window:set-mini', (event, enabled) => {
   if (enabled) {
     if (!normalBounds) normalBounds = win.getBounds();
     win.setMinimumSize(320, 470);
-    win.setSize(380, 620, true);
+    // Без animate=true: анимация размера занимает ~200 мс и выглядит как тормоз.
+    win.setSize(380, 620);
     win.center();
   } else {
     if (normalBounds) {
-      win.setBounds(normalBounds, true);
+      win.setBounds(normalBounds);
       normalBounds = null;
     } else {
-      win.setSize(1440, 900, true);
+      win.setSize(1440, 900);
     }
     win.setMinimumSize(1080, 680);
   }

@@ -57,6 +57,20 @@ function coverFor(track) {
   return state.covers.get(coverKey(track)) || null;
 }
 
+// Search treats "$" as "s": people type "$uicideboy$" as "suicideboys",
+// and without this such artists are impossible to find.
+function searchKey(value) {
+  return String(value)
+    .toLocaleLowerCase()
+    .replace(/\$/g, 's')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function searchHaystack(track) {
+  return searchKey(`${track.artist} ${track.title} ${track.playlist}`);
+}
+
 function visibleTracks() {
   if (!state.library) return [];
   let source = state.filter === 'all' ? uniqueTracks() : state.library.tracks.filter((track) => track.collection === state.filter);
@@ -64,7 +78,10 @@ function visibleTracks() {
   if (state.view === 'recent') source = state.recent.map((id) => state.library.tracks.find((track) => track.id === id)).filter(Boolean);
   if (state.view === 'favorites') source = uniqueTracks().filter((track) => state.favorites.has(track.id));
   const query = state.search.trim().toLocaleLowerCase();
-  if (query) source = source.filter((track) => `${track.artist} ${track.title} ${track.playlist}`.toLocaleLowerCase().includes(query));
+  if (query) {
+    const needle = searchKey(query);
+    source = source.filter((track) => searchHaystack(track).includes(needle));
+  }
   const byAdded = (track) => (typeof track.addedOrder === 'number' ? track.addedOrder : Number.MAX_SAFE_INTEGER);
   const hasVkOrder = Boolean(state.library.hasVkOrder);
   // ВК показывает «Моя музыка» от новых к старым — повторяем это по умолчанию.
@@ -194,6 +211,7 @@ function queuePlaylistCovers() {
       const url = state.covers.get(coverKey(known));
       state.covers.set(key, url);
       applyPlaylistCover(key, url);
+      if (sectionCoverKey() === key) updateHeroArt();
       continue;
     }
     state.coverQueue.push({
@@ -226,6 +244,7 @@ function requestPlaylistCovers() {
         if (result?.url && !usedPlaylistCovers(key).has(result.url)) {
           state.covers.set(key, result.url);
           applyPlaylistCover(key, result.url);
+          if (sectionCoverKey() === key) updateHeroArt();
         } else {
           (state.coverMisses ||= new Set()).add(key);
         }
@@ -249,25 +268,76 @@ function renderTracks() {
   const list = $('#track-list');
   if (!tracks.length) {
     list.innerHTML = `<div class="empty-state"><strong>Здесь пока пусто</strong><span>${state.search ? 'Попробуйте изменить запрос' : 'Выберите другой раздел или добавьте музыку'}</span></div>`;
+    state.rendered = [];
     return;
   }
-  list.innerHTML = tracks.map((track) => `
+  // Держать в DOM тысячи строк незачем: это замедляет любую перерисовку, включая
+  // переход в маленький режим. Рисуем первую порцию, остальное дорисовываем
+  // по мере прокрутки.
+  state.rendered = tracks;
+  state.renderedCount = 0;
+  list.innerHTML = '';
+  appendTracksChunk();
+  updateHeroArt();
+}
+
+const TRACK_PAGE = 120;
+
+function appendTracksChunk() {
+  const tracks = state.rendered;
+  if (!tracks) return;
+  const list = $('#track-list');
+  const from = state.renderedCount || 0;
+  const slice = tracks.slice(from, from + TRACK_PAGE);
+  if (!slice.length) return;
+  const html = slice.map((track) => `
     <div class="track-row ${state.current?.id === track.id ? 'playing' : ''}" data-track-id="${track.id}">
       <button class="row-play" data-play="${track.id}" title="Слушать">${state.current?.id === track.id && !audio.paused ? '❚❚' : '▶'}</button>
       <div class="track-main">${artMarkup(track)}<div class="track-text"><span class="track-title">${escapeHtml(track.title)}</span><span class="track-artist">${escapeHtml(track.artist)}</span></div></div>
       <span class="track-playlist">${escapeHtml(track.playlist)}</span>
       <div class="track-actions"><button data-favorite="${track.id}" title="В любимые">${state.favorites.has(track.id) ? '♥' : '♡'}</button></div>
     </div>`).join('');
-  list.querySelectorAll('[data-play]').forEach((button) => button.addEventListener('click', () => playTrackById(button.dataset.play, tracks)));
-  list.querySelectorAll('[data-favorite]').forEach((button) => button.addEventListener('click', () => toggleFavorite(button.dataset.favorite)));
-  queueCoverPrefetch(tracks);
+  list.insertAdjacentHTML('beforeend', html);
+  state.renderedCount = from + slice.length;
+  // Обложки просим только для тех строк, что уже есть на экране.
+  queueCoverPrefetch(slice);
 }
 
 function renderQueue() {
   $('#queue-count').textContent = state.queue.length;
   $('#queue-list').innerHTML = state.queue.length ? state.queue.map((track) => `
     <div class="queue-item" data-queue-id="${track.id}">${artMarkup(track, 'mini-art small')}<div class="queue-item-text"><strong>${escapeHtml(track.title)}</strong><span>${escapeHtml(track.artist)}</span></div></div>`).join('') : '<div class="empty-queue">Добавьте трек в очередь</div>';
-  $('#queue-list').querySelectorAll('[data-queue-id]').forEach((item) => item.addEventListener('click', () => playTrackById(item.dataset.queueId, state.queue)));
+}
+
+// Один обработчик на список вместо тысячи: строки догружаются по ходу прокрутки,
+// и вешать слушатель на каждую было бы и медленно, и wasteful.
+function bindTrackListEvents() {
+  const list = $('#track-list');
+  list.addEventListener('click', (event) => {
+    const play = event.target.closest('[data-play]');
+    if (play) {
+      const index = state.rendered?.findIndex((track) => track.id === play.dataset.play) ?? -1;
+      if (index >= 0) playTrackById(play.dataset.play, state.rendered);
+      return;
+    }
+    const favorite = event.target.closest('[data-favorite]');
+    if (favorite) toggleFavorite(favorite.dataset.favorite);
+  });
+  $('#queue-list').addEventListener('click', (event) => {
+    const item = event.target.closest('[data-queue-id]');
+    if (item) playTrackById(item.dataset.queueId, state.queue);
+  });
+}
+
+// Догрузка следующей порции, когда до конца списка остаётся один экран.
+function bindInfiniteTracks() {
+  const scroller = document.querySelector('.content');
+  if (!scroller) return;
+  scroller.addEventListener('scroll', () => {
+    if (state.renderedCount >= (state.rendered?.length || 0)) return;
+    if (scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight > 700) return;
+    appendTracksChunk();
+  }, { passive: true });
 }
 
 function render() { renderSidebar(); renderTracks(); renderQueue(); }
@@ -300,8 +370,12 @@ function pumpCovers() {
           : false;
         if (result?.url && !taken) {
           state.covers.set(key, result.url);
-          if (track.playlistKey) applyPlaylistCover(track.playlistKey, result.url);
-          else applyCoverToDom(track, result.url);
+          if (track.playlistKey) {
+            applyPlaylistCover(track.playlistKey, result.url);
+            if (sectionCoverKey() === track.playlistKey) updateHeroArt();
+          } else {
+            applyCoverToDom(track, result.url);
+          }
         } else if (track.playlistCandidates && track.playlistIndex + 1 < track.playlistCandidates.length) {
           // Обложки первого трека нет (или она уже занята другой подборкой) —
           // пробуем следующий трек из того же плейлиста.
@@ -331,14 +405,37 @@ function applyPlaylistCover(key, url) {
 
 function applyCoverToDom(track, url) {
   const replacement = `<img src="${url}" alt="" loading="lazy" draggable="false">`;
+  // Обложка играющего трека — только в плеере. В шапке раздела живёт обложка
+  // самого раздела, иначе при смене трека она мигала бы туда-сюда.
   if (state.current?.id === track.id) {
     $('#current-art').innerHTML = replacement;
-    $('#hero-art').innerHTML = replacement;
   }
   const rows = document.querySelectorAll(`[data-track-id="${track.id}"] .mini-art`);
   rows.forEach((node) => { node.classList.remove('art-placeholder'); node.innerHTML = replacement; });
   const queueRow = document.querySelector(`[data-queue-id="${track.id}"] .mini-art`);
   if (queueRow) { queueRow.classList.remove('art-placeholder'); queueRow.innerHTML = replacement; }
+}
+
+// Обложка раздела в шапке: у плейлиста — его картинка из сайдбара,
+// у «Моей музыки» — тоже, у общей библиотеки остаётся значок.
+function sectionCoverKey() {
+  if (state.playlist) return `playlist\u0000${state.playlist}`;
+  if (state.view === 'recent' || state.view === 'favorites') return '';
+  if (state.filter === 'myMusic') return 'playlist\u0000Моя музыка';
+  return '';
+}
+
+function updateHeroArt() {
+  const art = $('#hero-art');
+  if (!art) return;
+  const url = state.covers.get(sectionCoverKey());
+  if (url) {
+    art.classList.remove('art-placeholder');
+    art.innerHTML = `<img src="${url}" alt="" loading="lazy" draggable="false">`;
+  } else {
+    art.classList.add('art-placeholder');
+    art.innerHTML = '<span>♫</span>';
+  }
 }
 
 // ---- Громкость -------------------------------------------------------------
@@ -435,10 +532,30 @@ function playTrackById(id, source = visibleTracks()) {
   $('#current-artist').textContent = track.artist;
   const cover = coverFor(track);
   $('#current-art').innerHTML = cover ? `<img src="${cover}" alt="">` : `<span>${escapeHtml((track.artist || '♫').charAt(0).toUpperCase())}</span>`;
-  if (cover) $('#hero-art').innerHTML = `<img src="${cover}" alt="">`;
   $('#toggle-play').textContent = '❚❚';
-  render();
+  // Полный список не перерисовываем: иначе при каждом треке сбрасывалась бы
+  // прокрутка и заново рисовались бы сотни строк.
+  markPlayingRow();
+  renderQueue();
   queueCoverPrefetch([track]);
+}
+
+// Подсветка играющей строки без перерисовки списка.
+function markPlayingRow() {
+  const list = $('#track-list');
+  if (!list) return;
+  list.querySelectorAll('.track-row.playing').forEach((row) => {
+    if (row.dataset.trackId === state.current?.id) return;
+    row.classList.remove('playing');
+    const button = row.querySelector('.row-play');
+    if (button) button.textContent = '▶';
+  });
+  if (!state.current) return;
+  const row = list.querySelector(`[data-track-id="${state.current.id}"]`);
+  if (!row) return;
+  row.classList.add('playing');
+  const button = row.querySelector('.row-play');
+  if (button) button.textContent = audio.paused ? '▶' : '❚❚';
 }
 
 function playCollection(collection, shuffle = false) {
@@ -481,7 +598,10 @@ function setShuffle(enabled, { silent = false } = {}) {
 function toggleFavorite(id) {
   if (state.favorites.has(id)) state.favorites.delete(id); else state.favorites.add(id);
   localStorage.setItem('favoriteTracks', JSON.stringify([...state.favorites]));
-  renderTracks();
+  // Обновляем только сердечко: полная перерисовка списка тут не нужна.
+  const isFavorite = state.favorites.has(id);
+  document.querySelectorAll(`[data-favorite="${id}"]`).forEach((button) => { button.textContent = isFavorite ? '♥' : '♡'; });
+  if (state.view === 'favorites') renderTracks();
 }
 
 function nextTrack(direction = 1) {
@@ -577,8 +697,8 @@ document.addEventListener('keydown', (event) => {
   if ((event.ctrlKey || event.metaKey) && event.key === 'ArrowLeft') { event.preventDefault(); nextTrack(-1); }
   if (event.code === 'Space' && event.target.tagName !== 'INPUT') { event.preventDefault(); $('#toggle-play').click(); }
 });
-audio.addEventListener('play', () => { $('#toggle-play').textContent = '❚❚'; renderTracks(); });
-audio.addEventListener('pause', () => { $('#toggle-play').textContent = '▶'; renderTracks(); });
+audio.addEventListener('play', () => { $('#toggle-play').textContent = '❚❚'; markPlayingRow(); });
+audio.addEventListener('pause', () => { $('#toggle-play').textContent = '▶'; markPlayingRow(); });
 audio.addEventListener('ended', () => nextTrack(1));
 audio.addEventListener('loadedmetadata', () => { $('#total-time').textContent = formatTime(audio.duration); $('#progress').value = 0; });
 audio.addEventListener('timeupdate', () => {
@@ -1032,4 +1152,6 @@ initLoudness();
 initUpdates();
 initVk();
 initMini();
+bindTrackListEvents();
+bindInfiniteTracks();
 window.musicAPI.getSettings().then(({ libraryPath }) => loadLibrary(libraryPath));
