@@ -77,3 +77,31 @@ body.light { color-scheme:light; --bg:#edf1f7; --panel:#fff; --panel-2:#f0f3f8; 
 .update-btn{flex:1;padding:8px 10px;font-size:12px;line-height:1}
 .update-progress{height:6px;background:rgba(255,255,255,.08);border-radius:999px;margin-top:8px;overflow:hidden}
 .update-progress-bar{height:100%;width:0;background:var(--accent);transition:width .2s}
+
+.vk-meta{color:var(--muted);font-size:11px;line-height:1.35;margin-bottom:10px;min-height:30px}
+.modal-backdrop{position:fixed;inset:0;background:rgba(4,8,16,.62);display:grid;place-items:center;padding:24px;z-index:50}
+.modal-backdrop[hidden]{display:none}
+.modal-card{width:min(680px,100%);background:linear-gradient(180deg,var(--panel-2),var(--panel));border:1px solid var(--line);border-radius:18px;box-shadow:var(--shadow);padding:24px}
+.modal-head{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;margin-bottom:12px}
+.modal-head h2{margin:4px 0 0;font-size:28px;letter-spacing:-.02em}
+.modal-text,.modal-steps,.modal-status{color:var(--muted);font-size:13px;line-height:1.55}
+.modal-text{margin:0 0 14px}
+.modal-steps{margin:0 0 16px;padding-left:20px}
+.modal-steps li+li{margin-top:6px}
+.modal-steps code,.modal-text code{font:12px/1.4 ui-monospace,SFMono-Regular,Consolas,monospace;background:#ffffff10;padding:2px 5px;border-radius:5px;color:var(--text)}
+.inline-link{font-size:inherit;padding:0;color:var(--accent-2)}
+.modal-field{display:grid;gap:6px;margin-bottom:12px}
+.modal-field span{font-size:12px;color:var(--muted)}
+.modal-field textarea{width:100%;resize:vertical;min-height:72px;background:#0d121b;color:var(--text);border:1px solid var(--line);border-radius:10px;padding:11px 12px;outline:0}
+.modal-field textarea:focus{border-color:#5b8cff66;box-shadow:0 0 0 3px #5b8cff1f}
+.light .modal-field textarea{background:#f7f9fc}
+.modal-status{min-height:20px;margin-bottom:16px}
+.modal-status.error{color:#ff8f8f}
+.modal-status.ok{color:#86d9a4}
+.modal-actions{display:flex;justify-content:space-between;gap:12px;align-items:center}
+.modal-actions-right{display:flex;gap:8px}
+.update-btn:disabled{opacity:.55;cursor:default}
+
+.vk-state-row{display:flex;align-items:center;gap:2px}
+.vk-gear{font-size:13px;padding:0 4px;line-height:1}
+.vk-primary{width:100%}

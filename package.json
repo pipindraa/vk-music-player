@@ -37,6 +37,8 @@
       "clean-names.js",
       "covers.js",
       "loudness-store.js",
+      "vk-sync.js",
+      "data/**/*",
       "src/**/*",
       "package.json"
     ],

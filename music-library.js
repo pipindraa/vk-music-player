@@ -7,6 +7,24 @@ const { buildArtistMap, canonicalArtist, cleanTitle, displayKey } = require('./c
 const AUDIO_EXTENSIONS = new Set(['.mp3', '.m4a', '.wav', '.ogg', '.flac', '.webm', '.aac']);
 const IGNORED_DIRECTORY_NAMES = new Set(['Служебные', 'Восстановленные', 'node_modules']);
 
+// Порядок «как в ВК»: свежие добавленные сверху. Файлы не хранят дату добавления,
+// поэтому порядок берётся из снятого когда-то дампа моей музыки ВК (data/vk-order.json),
+// а пользовательские файлы, добавленные позже, встают в начало по времени изменения.
+async function loadVkOrder(root, extraPaths = []) {
+  const candidates = [
+    ...extraPaths,
+    path.join(root, 'Служебные', 'vk-order.json'),
+    path.join(__dirname, 'data', 'vk-order.json'),
+  ];
+  for (const file of candidates) {
+    try {
+      const raw = JSON.parse(await fs.readFile(file, 'utf8'));
+      if (Array.isArray(raw.order) && raw.order.length) return raw.order;
+    } catch { /* файла нет — играем без него */ }
+  }
+  return null;
+}
+
 function normalizeText(value) {
   return value.trim().replace(/\s+/g, ' ');
 }
@@ -67,6 +85,7 @@ async function walk(directory, root, tracks, options = {}) {
       playlist,
       collection,
       size: stat.size,
+      mtimeMs: stat.mtimeMs,
     });
   }
 }
@@ -78,14 +97,27 @@ function dedupeTracks(tracks) {
     const key = displayKey(track.artist, track.title);
     const prev = seen.get(key);
     if (prev) {
-      // Из двух написаний оставляем то, где больше заглавных букв в начале слов.
-      if (titleQuality(track.title) > titleQuality(prev.title)) {
+      // Отдаём предпочтение оригиналу из «Моя музыка», а не копии из плейлиста:
+      // у оригинала есть позиция в порядке ВК.
+      const prevRank = prev.collection === 'myMusic' ? 0 : 1;
+      const trackRank = track.collection === 'myMusic' ? 0 : 1;
+      if (trackRank < prevRank || (trackRank === prevRank && titleQuality(track.title) > titleQuality(prev.title))) {
+        const addedOrder = prev.addedOrder;
+        const index = out.indexOf(prev);
         Object.assign(prev, {
           artist: track.artist,
           title: track.title,
           rawArtist: track.rawArtist,
           rawTitle: track.rawTitle,
+          filePath: track.filePath,
+          url: track.url,
+          fileName: track.fileName,
+          relativePath: track.relativePath,
+          playlist: track.playlist,
+          collection: track.collection,
+          addedOrder: track.addedOrder ?? addedOrder,
         });
+        if (index !== -1) out[index] = prev;
       }
       continue;
     }
@@ -102,8 +134,9 @@ function titleQuality(value) {
   return capitalized / words.length;
 }
 
-async function scanLibrary(rootDirectory) {
+async function scanLibrary(rootDirectory, options = {}) {
   const root = path.resolve(rootDirectory);
+  const extraOrderPaths = Array.isArray(options.orderPaths) ? options.orderPaths : [];
   const tracks = [];
   const rootEntries = await fs.readdir(root, { withFileTypes: true });
   const hasStructuredFolders = rootEntries.some((entry) => entry.isDirectory() && ['Моя музыка', 'Плейлисты'].includes(entry.name));
@@ -121,6 +154,8 @@ async function scanLibrary(rootDirectory) {
     await walk(root, root, tracks, { singleFolderName: path.basename(root) });
   }
 
+  // Sort alpha as a stable base for other views. VK order is applied separately
+  // to the dedicated "Моя музыка" collection in the renderer.
   tracks.sort((a, b) => `${a.artist} ${a.title}`.localeCompare(`${b.artist} ${b.title}`, 'ru'));
 
   // Один и тот же исполнитель может быть записан по-разному ($UICIDEBOY$, $uicideboy$,
@@ -132,9 +167,26 @@ async function scanLibrary(rootDirectory) {
     track.artist = canonicalArtist(track.artist, artistMap);
     track.title = cleanTitle(track.title, track.artist) || track.rawTitle;
   }
-  tracks.sort((a, b) => `${a.artist} ${a.title}`.localeCompare(`${b.artist} ${b.title}`, 'ru'));
+
+  const vkOrder = await loadVkOrder(root, extraOrderPaths);
+  if (vkOrder) {
+    const rank = new Map(vkOrder.map((fileName, index) => [fileName.toLocaleLowerCase(), index]));
+    const myMusicTracks = tracks.filter((track) => track.collection === 'myMusic');
+    for (const track of myMusicTracks) {
+      track.addedOrder = rank.get(track.fileName.toLocaleLowerCase()) ?? null;
+    }
+  }
 
   const uniqueTracks = dedupeTracks(tracks);
+  const orderedUniqueTracks = [...uniqueTracks].sort((a, b) => {
+    if (a.collection === 'myMusic' && b.collection === 'myMusic') {
+      const ao = a.addedOrder ?? Number.MAX_SAFE_INTEGER;
+      const bo = b.addedOrder ?? Number.MAX_SAFE_INTEGER;
+      if (ao !== bo) return ao - bo;
+      return b.filePath.localeCompare(a.filePath, 'en');
+    }
+    return `${a.artist} ${a.title}`.localeCompare(`${b.artist} ${b.title}`, 'ru');
+  });
   const playlistCounts = new Map();
   for (const track of tracks) {
     playlistCounts.set(track.playlist, (playlistCounts.get(track.playlist) || 0) + 1);
@@ -144,7 +196,8 @@ async function scanLibrary(rootDirectory) {
     root,
     totalOccurrences: tracks.length,
     tracks,
-    uniqueTracks,
+    uniqueTracks: orderedUniqueTracks,
+    hasVkOrder: Boolean(vkOrder),
     playlists: [...playlistCounts.entries()]
       .map(([name, count]) => ({ name, count }))
       .sort((a, b) => a.name.localeCompare(b.name, 'ru')),

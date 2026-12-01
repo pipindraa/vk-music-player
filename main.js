@@ -6,6 +6,7 @@ const fs = require('node:fs/promises');
 const { pathToFileURL } = require('node:url');
 const { autoUpdater } = require('electron-updater');
 const { scanLibrary } = require('./music-library');
+const { VkSync } = require('./vk-sync');
 const { CoverCache } = require('./covers');
 const { LoudnessStore } = require('./loudness-store');
 
@@ -16,6 +17,9 @@ const RELEASES_URL = 'https://github.com/pipindraa/vk-music-player/releases/late
 let mainWindow = null;
 let coverCache = null;
 let loudnessStore = null;
+let vkSync = null;
+// Синхронизация идёт в фоне: окно может быть закрыто, результат дописываем в settings.
+let syncJob = null;
 
 autoUpdater.autoDownload = false;
 autoUpdater.autoInstallOnAppQuit = true;
@@ -49,6 +53,89 @@ async function saveSettings(settings) {
   await fs.writeFile(settingsPath, JSON.stringify(settings, null, 2), 'utf8');
 }
 
+// Токен ВК лежит в файле рядом с настройками, но в settings.json его не кладём:
+// settings отдаётся в рендерер целиком.
+async function readVkToken() {
+  try {
+    return (await fs.readFile(path.join(app.getPath('userData'), 'vk-token.txt'), 'utf8')).trim();
+  } catch {
+    return '';
+  }
+}
+
+async function saveVkToken(token) {
+  const file = path.join(app.getPath('userData'), 'vk-token.txt');
+  const value = String(token || '').trim();
+  if (!value) {
+    await fs.rm(file, { force: true });
+    return '';
+  }
+  await fs.writeFile(file, value, 'utf8');
+  return value;
+}
+
+function maskToken(token) {
+  if (!token) return '';
+  if (token.length <= 12) return '••••';
+  return `${token.slice(0, 6)}…${token.slice(-4)}`;
+}
+
+// Внутренний релиз VK отдаёт ссылки со сроком жизни, поэтому перед загрузкой
+// список читаем заново, а не храним ссылки с прошлого раза.
+function normalizeLibraryRoot(root) {
+  return root || DEFAULT_LIBRARY;
+}
+
+function createSync(libraryRoot) {
+  vkSync = new VkSync({
+    libraryRoot: normalizeLibraryRoot(libraryRoot),
+    userDataDir: app.getPath('userData'),
+    coverCache,
+    onEvent: (payload) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('vk:sync-status', payload);
+      }
+    },
+  });
+  return vkSync;
+}
+
+async function runVkSync(options = {}) {
+  if (syncJob) return syncJob;
+  const token = await readVkToken();
+  if (!token) return { state: 'no-token' };
+  const settings = await readSettings();
+  const sync = createSync(settings.libraryPath);
+  syncJob = (async () => {
+    try {
+      const summary = await sync.run(token, options);
+      await saveSettings({
+        ...settings,
+        lastVkSync: {
+          at: summary.lastSyncAt,
+          downloaded: summary.downloaded,
+          covers: summary.covers,
+          removed: summary.removed,
+          failed: summary.failed.length,
+          noUrl: summary.noUrl || 0,
+        },
+      });
+      return { state: 'ok', summary };
+    } catch (error) {
+      const message = error?.message || String(error);
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('vk:sync-status', { type: 'error', message, code: error?.code ?? null });
+      }
+      const fresh = await readSettings();
+      await saveSettings({ ...fresh, lastVkSync: { at: new Date().toISOString(), error: message } });
+      return { state: 'error', message, code: error?.code ?? null };
+    } finally {
+      syncJob = null;
+    }
+  })();
+  return syncJob;
+}
+
 function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1440,
@@ -75,16 +162,79 @@ function createWindow() {
 
 ipcMain.handle('settings:get', async () => {
   const settings = await readSettings();
-  return { libraryPath: settings.libraryPath || DEFAULT_LIBRARY };
+  const token = await readVkToken();
+  return {
+    libraryPath: settings.libraryPath || DEFAULT_LIBRARY,
+    vk: {
+      hasToken: Boolean(token),
+      tokenHint: maskToken(token),
+      lastSync: settings.lastVkSync || null,
+    },
+  };
 });
 
 ipcMain.handle('library:scan', async (_event, requestedPath) => {
   const settings = await readSettings();
   const libraryPath = requestedPath || settings.libraryPath || DEFAULT_LIBRARY;
-  const result = await scanLibrary(libraryPath);
+  const token = await readVkToken();
+  const result = await scanLibrary(libraryPath, {
+    // Порядок из синхронизации главнее дампа: он снят с живого ВК.
+    orderPaths: token ? [path.join(app.getPath('userData'), 'vk-order.json')] : [],
+  });
   await saveSettings({ ...settings, libraryPath });
+  if (vkSync) vkSync.libraryRoot = libraryPath;
   return result;
 });
+
+ipcMain.handle('vk:token-set', async (_event, token) => {
+  const saved = await saveVkToken(token);
+  if (!saved) return { state: 'cleared' };
+  // Сразу проверяем токен на живом запросе, чтобы не хранить мусор.
+  try {
+    const settings = await readSettings();
+    const sync = createSync(settings.libraryPath);
+    const plan = await sync.plan(saved);
+    return {
+      state: 'ok',
+      hasToken: true,
+      tokenHint: maskToken(saved),
+      total: plan.records.length,
+      present: plan.present.length,
+      missing: plan.missing.length,
+      removed: plan.removed.length,
+    };
+  } catch (error) {
+    await saveVkToken('');
+    return { state: 'error', message: error?.message || String(error) };
+  }
+});
+
+ipcMain.handle('vk:token-clear', async () => {
+  await saveVkToken('');
+  return { state: 'ok' };
+});
+
+ipcMain.handle('vk:sync-preview', async () => {
+  const token = await readVkToken();
+  if (!token) return { state: 'no-token' };
+  try {
+    const settings = await readSettings();
+    const sync = createSync(settings.libraryPath);
+    const plan = await sync.plan(token);
+    return {
+      state: 'ok',
+      total: plan.records.length,
+      present: plan.present.length,
+      missing: plan.missing.length,
+      removed: plan.removed.length,
+    };
+  } catch (error) {
+    return { state: 'error', message: error?.message || String(error), code: error?.code ?? null };
+  }
+});
+
+ipcMain.handle('vk:sync', async () => runVkSync({ downloadFiles: true }));
+ipcMain.handle('vk:sync-covers', async () => runVkSync({ downloadFiles: false, coverLimit: 60 }));
 
 ipcMain.handle('library:choose', async () => {
   const result = await dialog.showOpenDialog({
@@ -160,6 +310,11 @@ ipcMain.handle('update:open-releases', async () => {
   return { state: 'ok' };
 });
 
+ipcMain.handle('vk:open-auth', async () => {
+  await shell.openExternal('https://vkhost.github.io/');
+  return { state: 'ok' };
+});
+
 // Обложки читаются через собственный протокол: renderer получает только имя файла
 // внутри кэша, выйти за его пределы нельзя.
 protocol.registerSchemesAsPrivileged([
@@ -186,6 +341,19 @@ app.whenReady().then(() => {
   if (app.isPackaged) {
     setTimeout(() => { autoUpdater.checkForUpdates().catch(() => {}); }, 4000);
   }
+  // Автосинхронизация при запуске: только если токен уже сохранён.
+  setTimeout(() => {
+    readVkToken().then((token) => {
+      if (!token || syncJob) return;
+      runVkSync({ downloadFiles: true }).then((result) => {
+        // Перечитывать библиотеку нужно только когда на диске что-то изменилось.
+        const changed = result?.state === 'ok' && (result.summary?.downloaded || result.summary?.removed);
+        if (changed && mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('vk:library-changed', result.summary);
+        }
+      }).catch(() => {});
+    }).catch(() => {});
+  }, 2500);
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });

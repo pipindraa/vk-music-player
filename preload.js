@@ -20,4 +20,20 @@ contextBridge.exposeInMainWorld('musicAPI', {
     ipcRenderer.on('update:status', listener);
     return () => ipcRenderer.removeListener('update:status', listener);
   },
+  vkSetToken: (token) => ipcRenderer.invoke('vk:token-set', token),
+  vkClearToken: () => ipcRenderer.invoke('vk:token-clear'),
+  vkPreview: () => ipcRenderer.invoke('vk:sync-preview'),
+  vkSync: () => ipcRenderer.invoke('vk:sync'),
+  vkSyncCovers: () => ipcRenderer.invoke('vk:sync-covers'),
+  vkOpenAuth: () => ipcRenderer.invoke('vk:open-auth'),
+  onVkSyncStatus: (handler) => {
+    const listener = (_event, payload) => handler(payload);
+    ipcRenderer.on('vk:sync-status', listener);
+    return () => ipcRenderer.removeListener('vk:sync-status', listener);
+  },
+  onVkLibraryChanged: (handler) => {
+    const listener = (_event, payload) => handler(payload);
+    ipcRenderer.on('vk:library-changed', listener);
+    return () => ipcRenderer.removeListener('vk:library-changed', listener);
+  },
 });

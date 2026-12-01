@@ -21,6 +21,13 @@ const state = {
   coverBusy: 0,
   loudness: null,
   normalize: localStorage.getItem('normalizeLoudness') !== '0',
+  vk: {
+    hasToken: false,
+    tokenHint: '',
+    lastSync: null,
+    syncing: false,
+    status: '',
+  },
 };
 
 const $ = (selector) => document.querySelector(selector);
@@ -58,8 +65,13 @@ function visibleTracks() {
   if (state.view === 'favorites') source = uniqueTracks().filter((track) => state.favorites.has(track.id));
   const query = state.search.trim().toLocaleLowerCase();
   if (query) source = source.filter((track) => `${track.artist} ${track.title} ${track.playlist}`.toLocaleLowerCase().includes(query));
+  const byAdded = (track) => (typeof track.addedOrder === 'number' ? track.addedOrder : Number.MAX_SAFE_INTEGER);
+  const hasVkOrder = Boolean(state.library.hasVkOrder);
+  // ВК показывает «Моя музыка» от новых к старым — повторяем это по умолчанию.
+  const defaultIsAdded = hasVkOrder && (state.filter === 'myMusic' || state.playlist === 'Моя музыка') && !state.search;
   if (state.sort === 'artist') source = [...source].sort((a, b) => a.artist.localeCompare(b.artist, 'ru') || a.title.localeCompare(b.title, 'ru'));
-  if (state.sort === 'recent') source = [...source].reverse();
+  else if (state.sort === 'recent' || (defaultIsAdded && state.sort === 'default')) source = [...source].sort((a, b) => byAdded(a) - byAdded(b) || (b.mtimeMs || 0) - (a.mtimeMs || 0));
+  else source = [...source].sort((a, b) => `${a.artist} ${a.title}`.localeCompare(`${b.artist} ${b.title}`, 'ru'));
   return source;
 }
 
@@ -72,6 +84,13 @@ function updateHeader(tracks) {
   $('#hero-subtitle').textContent = state.library ? `${state.library.uniqueTracks.length} треков · ${state.library.root}` : 'Сканируем локальную коллекцию…';
   $('#track-count').textContent = state.library?.uniqueTracks.length || 0;
   $('#clear-search').hidden = !state.search;
+  // Показываем в селекторе фактическую сортировку (в «Моя музыка» по умолчанию — как в ВК).
+  const select = $('#sort-select');
+  if (select && document.activeElement !== select) {
+    const hasVkOrder = Boolean(state.library.hasVkOrder);
+    const defaultIsAdded = hasVkOrder && (state.filter === 'myMusic' || state.playlist === 'Моя музыка') && !state.search;
+    select.value = state.sort === 'default' && defaultIsAdded ? 'recent' : state.sort;
+  }
   if ($('#hero-art')) {
     const cover = state.current ? coverFor(state.current) : null;
     if (cover) $('#hero-art').innerHTML = `<img src="${cover}" alt="">`;
@@ -468,7 +487,223 @@ async function initLoudness() {
   updateNormalizeButton();
 }
 
+// ---- Синхронизация VK ------------------------------------------------------
+
+function formatSyncMoment(iso) {
+  if (!iso) return '';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  const today = new Date();
+  const sameDay = date.toDateString() === today.toDateString();
+  const time = date.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+  if (sameDay) return `сегодня в ${time}`;
+  return `${date.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' })}, ${time}`;
+}
+
+function setVkUI(patch = {}) {
+  Object.assign(state.vk, patch);
+  const label = $('#vk-state');
+  const meta = $('#vk-meta');
+  const connect = $('#vk-connect');
+  const sync = $('#vk-sync');
+  const progress = $('#vk-progress');
+  const bar = $('#vk-progress-bar');
+  if (!label) return;
+
+  if (!state.vk.hasToken) {
+    label.textContent = 'Не подключён';
+    meta.textContent = 'Добавляйте треки в «Мою музыку» ВК — плеер подхватит их сам.';
+    connect.title = 'Ввести токен ВК';
+    connect.disabled = state.vk.syncing;
+    sync.textContent = 'Подключить ВК';
+    sync.classList.remove('secondary-button');
+    sync.classList.add('primary-button');
+    sync.disabled = state.vk.syncing;
+  } else {
+    label.textContent = state.vk.syncing ? 'Синхронизация…' : 'Подключён';
+    connect.title = 'Заменить токен ВК';
+    connect.disabled = state.vk.syncing;
+    sync.textContent = 'Синхронизировать';
+    sync.disabled = state.vk.syncing;
+    if (state.vk.status) {
+      meta.textContent = state.vk.status;
+    } else if (state.vk.lastSync?.error) {
+      meta.textContent = state.vk.lastSync.error;
+    } else if (state.vk.lastSync) {
+      const { downloaded = 0, covers = 0, removed = 0, at } = state.vk.lastSync;
+      const parts = [];
+      if (downloaded) parts.push(`скачано ${downloaded}`);
+      if (covers) parts.push(`обложек ${covers}`);
+      if (removed) parts.push(`удалено ${removed}`);
+      meta.textContent = parts.length
+        ? `Последняя синхронизация: ${parts.join(', ')}`
+        : `Всё на месте · ${formatSyncMoment(at)}`;
+    } else {
+      meta.textContent = 'Токен сохранён, синхронизация ещё не запускалась.';
+    }
+  }
+  if (progress) progress.hidden = !state.vk.syncing;
+  if (bar) bar.style.width = `${state.vk.percent || 0}%`;
+}
+
+function openVkModal() {
+  const modal = $('#vk-modal');
+  if (!modal) return;
+  modal.hidden = false;
+  const status = $('#vk-modal-status');
+  status.className = 'modal-status';
+  status.textContent = state.vk.hasToken
+    ? `Подключено: ${state.vk.tokenHint}. Вставьте новый токен, чтобы заменить.`
+    : 'Токен можно получить и заменить в любой момент.';
+  const input = $('#vk-token-input');
+  input.value = '';
+  setTimeout(() => input.focus(), 30);
+}
+
+function closeVkModal() {
+  const modal = $('#vk-modal');
+  if (modal) modal.hidden = true;
+}
+
+async function saveVkToken() {
+  const input = $('#vk-token-input');
+  const status = $('#vk-modal-status');
+  const button = $('#vk-token-save');
+  const value = String(input.value || '').trim();
+  if (!value) {
+    status.className = 'modal-status error';
+    status.textContent = 'Вставьте токен — пустое поле ничего не сохранит.';
+    return;
+  }
+  button.disabled = true;
+  status.className = 'modal-status';
+  status.textContent = 'Проверяю токен в ВК…';
+  try {
+    const result = await window.musicAPI.vkSetToken(value);
+    if (result?.state === 'ok') {
+      setVkUI({
+        hasToken: true,
+        tokenHint: result.tokenHint,
+        status: `В ВК ${result.total} записей · уже есть ${result.present} · к скачиванию ${result.missing}`,
+      });
+      status.className = 'modal-status ok';
+      status.textContent = `Токен работает. Записей в ВК: ${result.total}, из них уже есть локально: ${result.present}, новых: ${result.missing}.`;
+      input.value = '';
+      setTimeout(closeVkModal, 1200);
+    } else {
+      status.className = 'modal-status error';
+      status.textContent = result?.message || 'Токен не принят.';
+    }
+  } catch (error) {
+    status.className = 'modal-status error';
+    status.textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function runVkSync() {
+  // Кнопка одна на два состояния: без токена она открывает подключение.
+  if (!state.vk.hasToken) { openVkModal(); return; }
+  setVkUI({ syncing: true, percent: 0, status: 'Читаю список «Моей музыки» ВК…' });
+  const result = await window.musicAPI.vkSync();
+  if (result?.state === 'no-token') {
+    setVkUI({ hasToken: false, syncing: false, status: '' });
+    return;
+  }
+  if (result?.state === 'error') {
+    setVkUI({ syncing: false, status: `Ошибка: ${result.message}` });
+    return;
+  }
+  const s = result.summary || {};
+  const parts = [];
+  if (s.downloaded) parts.push(`скачано ${s.downloaded}`);
+  if (s.covers) parts.push(`обложек ${s.covers}`);
+  if (s.removed) parts.push(`удалено ${s.removed}`);
+  if (s.noUrl) parts.push(`без ссылки ${s.noUrl}`);
+  if (s.failed?.length) parts.push(`ошибок ${s.failed.length}`);
+  setVkUI({
+    syncing: false,
+    percent: 100,
+    status: parts.length ? `Готово: ${parts.join(', ')}` : 'Новых треков нет — всё на месте',
+    lastSync: {
+      at: s.lastSyncAt,
+      downloaded: s.downloaded,
+      covers: s.covers,
+      removed: s.removed,
+    },
+  });
+  // Если что-то появилось на диске — перечитываем библиотеку.
+  if (s.downloaded || s.removed) await loadLibrary();
+}
+
+function bindVkEvents() {
+  $('#vk-connect')?.addEventListener('click', openVkModal);
+  // Одна кнопка: без токена открывает подключение, с токеном запускает синхронизацию.
+  $('#vk-sync')?.addEventListener('click', runVkSync);
+  $('#vk-modal-close')?.addEventListener('click', closeVkModal);
+  $('#vk-modal-cancel')?.addEventListener('click', closeVkModal);
+  $('#vk-open-auth')?.addEventListener('click', () => window.musicAPI.vkOpenAuth?.());
+  $('#vk-token-save')?.addEventListener('click', saveVkToken);
+  $('#vk-token-clear')?.addEventListener('click', async () => {
+    await window.musicAPI.vkClearToken();
+    setVkUI({ hasToken: false, tokenHint: '', lastSync: null, status: '' });
+    closeVkModal();
+  });
+  $('#vk-modal')?.addEventListener('click', (event) => {
+    if (event.target.id === 'vk-modal') closeVkModal();
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && !$('#vk-modal')?.hidden) closeVkModal();
+  });
+
+  window.musicAPI.onVkSyncStatus?.((payload) => {
+    if (!payload) return;
+    if (payload.type === 'start') {
+      setVkUI({ syncing: true, percent: 0, status: 'Читаю список «Моей музыки» ВК…' });
+    } else if (payload.type === 'plan') {
+      setVkUI({
+        syncing: true,
+        percent: 0,
+        status: payload.missing
+          ? `Новых треков: ${payload.missing}. Скачиваю…`
+          : 'Новых треков нет — обновляю порядок и обложки…',
+      });
+    } else if (payload.type === 'progress') {
+      const percent = payload.total ? Math.round((payload.index / payload.total) * 100) : 0;
+      setVkUI({
+        syncing: true,
+        percent,
+        status: `Качаю ${payload.index} из ${payload.total}: ${payload.artist} — ${payload.title}`,
+      });
+    } else if (payload.type === 'cover') {
+      setVkUI({
+        syncing: true,
+        status: `Обложки: ${payload.done} из ${payload.total}`,
+      });
+    } else if (payload.type === 'error') {
+      setVkUI({ syncing: false, status: `Ошибка: ${payload.message}` });
+    }
+  });
+
+  window.musicAPI.onVkLibraryChanged?.(() => {
+    loadLibrary();
+  });
+}
+
+async function initVk() {
+  try {
+    const settings = await window.musicAPI.getSettings();
+    if (settings?.vk) setVkUI({ ...settings.vk, syncing: false, status: '' });
+    else setVkUI();
+  } catch {
+    setVkUI();
+  }
+  bindVkEvents();
+}
+
 updateNormalizeButton();
 initLoudness();
 initUpdates();
+initVk();
 window.musicAPI.getSettings().then(({ libraryPath }) => loadLibrary(libraryPath));

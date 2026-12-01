@@ -34,6 +34,16 @@
         <button class="settings-button" id="choose-folder"><span>⚙</span>Выбрать папку</button>
         <button class="settings-button" id="normalize-toggle" title="Громкость выровнена"><span>≡</span>Одинаковая громкость</button>
         <div class="library-path" id="library-path">Загрузка библиотеки…</div>
+        <div class="update-card" id="vk-card">
+          <div class="update-row">
+            <span>VK</span>
+            <span class="vk-state-row"><span id="vk-state">Не подключён</span><button class="icon-button vk-gear" id="vk-connect" title="Токен ВК">⚙</button></span>
+          </div>
+          <div class="vk-meta" id="vk-meta">Добавляйте треки в «Мою музыку» ВК — плеер подхватит их сам.</div>
+          <button class="primary-button update-btn vk-primary" id="vk-sync">Подключить ВК</button>
+          <div class="update-progress" id="vk-progress" hidden><div class="update-progress-bar" id="vk-progress-bar"></div></div>
+        </div>
+
         <div class="update-card" id="update-card">
           <div class="update-row"><span id="app-version">v…</span><span id="update-state">Обновления: не проверялись</span></div>
           <div class="update-actions">
@@ -80,8 +90,8 @@
           <label for="sort-select">Сортировка</label>
           <select id="sort-select">
             <option value="default">По алфавиту</option>
-            <option value="artist">По исполнителю</option>
             <option value="recent">Сначала новые</option>
+            <option value="artist">По исполнителю</option>
           </select>
         </div>
       </section>
@@ -114,6 +124,37 @@
       <audio id="audio"></audio>
     </aside>
   </div>
+
+  <div class="modal-backdrop" id="vk-modal" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="vk-modal-title">
+      <div class="modal-head">
+        <div>
+          <div class="eyebrow">СИНХРОНИЗАЦИЯ VK</div>
+          <h2 id="vk-modal-title">Подключить «Мою музыку»</h2>
+        </div>
+        <button class="icon-button" id="vk-modal-close" title="Закрыть">×</button>
+      </div>
+      <p class="modal-text">Плеер скачает новые треки из вашей «Моей музыки» ВК и возьмёт обложки прямо из VK. Токен хранится только на этом компьютере в файле <code>vk-token.txt</code>.</p>
+      <ol class="modal-steps">
+        <li>Откройте <button class="text-button inline-link" id="vk-open-auth">vkhost.github.io</button>.</li>
+        <li>Выберите <b>Kate Mobile</b> → разрешите доступ → скопируйте строку из адреса после <code>access_token=</code>.</li>
+        <li>Вставьте токен сюда. Логин и пароль никуда не передаются.</li>
+      </ol>
+      <label class="modal-field">
+        <span>Токен</span>
+        <textarea id="vk-token-input" rows="3" placeholder="vk1.a...." spellcheck="false"></textarea>
+      </label>
+      <div class="modal-status" id="vk-modal-status">Токен можно получить и заменить в любой момент.</div>
+      <div class="modal-actions">
+        <button class="secondary-button" id="vk-token-clear">Отключить</button>
+        <div class="modal-actions-right">
+          <button class="secondary-button" id="vk-modal-cancel">Отмена</button>
+          <button class="primary-button" id="vk-token-save">Сохранить и проверить</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <script src="error-trap.js"></script>
   <script src="renderer.js"></script>
 </body>

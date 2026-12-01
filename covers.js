@@ -170,6 +170,41 @@ class CoverCache {
     return crypto.createHash('sha1').update(`${normalize(artist)}|${normalize(title)}`).digest('hex').slice(0, 16);
   }
 
+  // Сохраняет уже скачанную обложку (например, из VK) в том же кэше.
+  async put(artist, title, buffer, meta = {}) {
+    if (!buffer || buffer.length < 2000) return null;
+    const index = await this.load();
+    const key = CoverCache.key(artist, title);
+    await fs.mkdir(this.directory, { recursive: true });
+    const file = `${key}.jpg`;
+    const target = path.join(this.directory, file);
+    await fs.writeFile(target, buffer);
+    index[key] = {
+      file,
+      artist: meta.artist || artist,
+      title: meta.title || title,
+      album: meta.album || '',
+      source: meta.source || 'manual',
+    };
+    this.misses.delete(key);
+    await this.persist();
+    return { file: target, artist: index[key].artist, album: index[key].album, cached: false };
+  }
+
+  async has(artist, title) {
+    const index = await this.load();
+    const key = CoverCache.key(artist, title);
+    const cached = index[key];
+    if (!cached) return false;
+    try {
+      await fs.access(path.join(this.directory, cached.file));
+      return true;
+    } catch {
+      delete index[key];
+      return false;
+    }
+  }
+
   async get(artist, title) {
     const index = await this.load();
     const key = CoverCache.key(artist, title);
