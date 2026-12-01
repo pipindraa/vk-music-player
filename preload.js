@@ -26,6 +26,10 @@ contextBridge.exposeInMainWorld('musicAPI', {
   vkSync: () => ipcRenderer.invoke('vk:sync'),
   vkSyncCovers: () => ipcRenderer.invoke('vk:sync-covers'),
   vkOpenAuth: () => ipcRenderer.invoke('vk:open-auth'),
+  updateTokenGet: () => ipcRenderer.invoke('update:token-get'),
+  updateTokenSet: (token) => ipcRenderer.invoke('update:token-set', token),
+  updateTokenClear: () => ipcRenderer.invoke('update:token-clear'),
+  openUpdateToken: () => ipcRenderer.invoke('update:open-token'),
   onVkSyncStatus: (handler) => {
     const listener = (_event, payload) => handler(payload);
     ipcRenderer.on('vk:sync-status', listener);

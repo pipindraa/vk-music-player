@@ -11,13 +11,18 @@ const { CoverCache } = require('./covers');
 const { LoudnessStore } = require('./loudness-store');
 
 const DEFAULT_LIBRARY = 'D:\\Media\\Музыка';
-// Репозиторий приватный, поэтому автоскачивание релиза может быть недоступно.
-// В этом случае приложение открывает страницу релизов в браузере.
+// Репозиторий приватный: без токена GitHub отвечает 404, поэтому обновления
+// проверяются через PrivateGitHubProvider с токеном, который пользователь
+// один раз вставляет в приложении. Токен нужен только на чтение релизов.
 const RELEASES_URL = 'https://github.com/pipindraa/vk-music-player/releases/latest';
+const GITHUB_OWNER = 'pipindraa';
+const GITHUB_REPO = 'vk-music-player';
 let mainWindow = null;
 let coverCache = null;
 let loudnessStore = null;
 let vkSync = null;
+// null — итог ещё не известен; true/false — применился ли приватный фид.
+let updateFeedPrivate = null;
 // Синхронизация идёт в фоне: окно может быть закрыто, результат дописываем в settings.
 let syncJob = null;
 
@@ -45,6 +50,45 @@ async function readSettings() {
   } catch {
     return {};
   }
+}
+
+// Токен GitHub для обновлений: только чтение релизов приватного репозитория.
+// Хранится отдельно от settings.json и никогда не уходит в рендерер целиком.
+async function readGithubToken() {
+  try {
+    return (await fs.readFile(path.join(app.getPath('userData'), 'github-token.txt'), 'utf8')).trim();
+  } catch {
+    return '';
+  }
+}
+
+async function saveGithubToken(token) {
+  const file = path.join(app.getPath('userData'), 'github-token.txt');
+  const value = String(token || '').trim();
+  if (!value) {
+    await fs.rm(file, { force: true });
+    return '';
+  }
+  await fs.writeFile(file, value, 'utf8');
+  return value;
+}
+
+// Приватный фид включается, только если токен есть: без него GitHub отвечает 404.
+async function applyUpdateFeed() {
+  const token = await readGithubToken();
+  if (!token) {
+    updateFeedPrivate = false;
+    return false;
+  }
+  autoUpdater.setFeedURL({
+    provider: 'github',
+    owner: GITHUB_OWNER,
+    repo: GITHUB_REPO,
+    private: true,
+    token,
+  });
+  updateFeedPrivate = true;
+  return true;
 }
 
 async function saveSettings(settings) {
@@ -163,12 +207,17 @@ function createWindow() {
 ipcMain.handle('settings:get', async () => {
   const settings = await readSettings();
   const token = await readVkToken();
+  const github = await readGithubToken();
   return {
     libraryPath: settings.libraryPath || DEFAULT_LIBRARY,
     vk: {
       hasToken: Boolean(token),
       tokenHint: maskToken(token),
       lastSync: settings.lastVkSync || null,
+    },
+    updates: {
+      hasToken: Boolean(github),
+      tokenHint: maskToken(github),
     },
   };
 });
@@ -277,13 +326,19 @@ ipcMain.handle('app:version', () => app.getVersion());
 
 ipcMain.handle('update:check', async () => {
   if (!app.isPackaged) return { state: 'dev', message: 'Автообновление работает только в установленном .exe' };
+  const hasFeed = updateFeedPrivate === true || await applyUpdateFeed();
+  if (!hasFeed) {
+    return { state: 'need-token', message: 'Для обновлений нужен токен GitHub: репозиторий приватный.' };
+  }
   try {
     const result = await autoUpdater.checkForUpdates();
     return { state: 'ok', version: result?.updateInfo?.version || app.getVersion() };
   } catch (err) {
     const message = err?.message || String(err);
-    sendUpdateStatus({ state: 'error', message });
-    return { state: 'error', message };
+    // Токен отозван или без доступа — просим вставить заново.
+    const authProblem = /404|Bad credentials|Requires authentication|401/.test(message);
+    sendUpdateStatus({ state: 'error', message, authProblem });
+    return { state: 'error', message, authProblem };
   }
 });
 
@@ -307,6 +362,71 @@ ipcMain.handle('update:install', () => {
 
 ipcMain.handle('update:open-releases', async () => {
   await shell.openExternal(RELEASES_URL);
+  return { state: 'ok' };
+});
+
+// Проверка токена: читаем последний релиз приватного репозитория.
+// 200 — токен видит репозиторий; 401/404 — неверный или без доступа.
+async function probeGithubToken(token) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15000);
+  try {
+    const response = await fetch(
+      `https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/releases/latest`,
+      {
+        signal: controller.signal,
+        headers: {
+          accept: 'application/vnd.github+json',
+          authorization: `token ${token}`,
+          'user-agent': 'MoyaMuzyka/1.0',
+        },
+      },
+    );
+    if (response.status === 200) {
+      const data = await response.json();
+      return { state: 'ok', tag: data.tag_name || '', name: data.name || '' };
+    }
+    if (response.status === 401) return { state: 'error', message: 'GitHub не принял токен — проверьте, что скопировали его целиком.' };
+    if (response.status === 404) return { state: 'error', message: 'Токен не видит репозиторий. Нужен токен с доступом к pipindraa/vk-music-player.' };
+    if (response.status === 403) return { state: 'error', message: 'GitHub ограничил запросы (403). Попробуйте через пару минут.' };
+    return { state: 'error', message: `GitHub ответил ${response.status}.` };
+  } catch (error) {
+    return { state: 'error', message: `Нет связи с GitHub: ${error?.message || 'запрос не прошёл'}` };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+ipcMain.handle('update:token-get', async () => {
+  const token = await readGithubToken();
+  return { hasToken: Boolean(token), hint: maskToken(token) };
+});
+
+ipcMain.handle('update:token-set', async (_event, token) => {
+  const value = String(token || '').trim();
+  if (!value) {
+    await saveGithubToken('');
+    updateFeedPrivate = false;
+    // Возвращаемся к стандартному app-update.yml.
+    autoUpdater.setFeedURL({ provider: 'github', owner: GITHUB_OWNER, repo: GITHUB_REPO });
+    return { state: 'cleared' };
+  }
+  const probe = await probeGithubToken(value);
+  if (probe.state !== 'ok') return probe;
+  await saveGithubToken(value);
+  await applyUpdateFeed();
+  return { state: 'ok', hint: maskToken(value), tag: probe.tag, name: probe.name };
+});
+
+ipcMain.handle('update:token-clear', async () => {
+  await saveGithubToken('');
+  updateFeedPrivate = false;
+  autoUpdater.setFeedURL({ provider: 'github', owner: GITHUB_OWNER, repo: GITHUB_REPO });
+  return { state: 'ok' };
+});
+
+ipcMain.handle('update:open-token', async () => {
+  await shell.openExternal('https://github.com/settings/tokens');
   return { state: 'ok' };
 });
 
@@ -339,7 +459,10 @@ app.whenReady().then(() => {
   wireAutoUpdater();
   createWindow();
   if (app.isPackaged) {
-    setTimeout(() => { autoUpdater.checkForUpdates().catch(() => {}); }, 4000);
+    // Токен читаем до проверки: приватный релиз без него не виден.
+    applyUpdateFeed().finally(() => {
+      if (updateFeedPrivate) setTimeout(() => { autoUpdater.checkForUpdates().catch(() => {}); }, 4000);
+    });
   }
   // Автосинхронизация при запуске: только если токен уже сохранён.
   setTimeout(() => {

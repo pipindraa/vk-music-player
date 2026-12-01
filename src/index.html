@@ -45,7 +45,11 @@
         </div>
 
         <div class="update-card" id="update-card">
-          <div class="update-row"><span id="app-version">v…</span><span id="update-state">Обновления: не проверялись</span></div>
+          <div class="update-row">
+            <span id="app-version">v…</span>
+            <span class="vk-state-row"><span class="update-badge" id="update-badge"></span><button class="icon-button vk-gear" id="update-settings" title="Токен GitHub">⚙</button></span>
+          </div>
+          <div class="vk-meta" id="update-state">Обновления: не проверялись</div>
           <div class="update-actions">
             <button class="secondary-button update-btn" id="update-check">Проверить</button>
             <button class="primary-button update-btn" id="update-action" hidden>Скачать</button>
@@ -150,6 +154,38 @@
         <div class="modal-actions-right">
           <button class="secondary-button" id="vk-modal-cancel">Отмена</button>
           <button class="primary-button" id="vk-token-save">Сохранить и проверить</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="update-modal" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="update-modal-title">
+      <div class="modal-head">
+        <div>
+          <div class="eyebrow">ОБНОВЛЕНИЯ ПРИЛОЖЕНИЯ</div>
+          <h2 id="update-modal-title">Доступ к релизам</h2>
+        </div>
+        <button class="icon-button" id="update-modal-close" title="Закрыть">×</button>
+      </div>
+      <p class="modal-text">Репозиторий с релизами приватный, поэтому приложению нужен токен GitHub с доступом на чтение. Токен хранится только на этом компьютере в файле <code>github-token.txt</code> и используется лишь для скачивания обновлений.</p>
+      <ol class="modal-steps">
+        <li>Откройте <button class="text-button inline-link" id="update-open-token">github.com/settings/tokens</button>.</li>
+        <li><b>Fine-grained token</b> → Repository access: <b>Only select repositories</b> → <code>pipindraa/vk-music-player</code>.</li>
+        <li>Permissions → <b>Contents: Read-only</b>. Больше ничего не нужно. Скопируйте токен и вставьте сюда.</li>
+        <li>Альтернатива: классический токен с галочкой <code>repo</code>, если репозиторий был виден только так.</li>
+      </ol>
+      <label class="modal-field">
+        <span>Токен GitHub</span>
+        <textarea id="update-token-input" rows="3" placeholder="github_pat_… или ghp_…" spellcheck="false"></textarea>
+      </label>
+      <div class="modal-status" id="update-modal-status">Без токена приложение не сможет проверить обновления, но музыка работает как обычно.</div>
+      <p class="modal-hint">Не хотите давать токен? Тогда обновления придётся скачивать вручную: <button class="text-button inline-link" id="update-open-releases">страница релизов</button> (нужен вход в GitHub).</p>
+      <div class="modal-actions">
+        <button class="secondary-button" id="update-token-clear">Забыть токен</button>
+        <div class="modal-actions-right">
+          <button class="secondary-button" id="update-modal-cancel">Отмена</button>
+          <button class="primary-button" id="update-token-save">Сохранить и проверить</button>
         </div>
       </div>
     </div>

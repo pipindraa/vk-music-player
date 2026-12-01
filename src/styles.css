@@ -105,3 +105,9 @@ body.light { color-scheme:light; --bg:#edf1f7; --panel:#fff; --panel-2:#f0f3f8; 
 .vk-state-row{display:flex;align-items:center;gap:2px}
 .vk-gear{font-size:13px;padding:0 4px;line-height:1}
 .vk-primary{width:100%}
+
+.update-badge{font-size:10px;line-height:1;color:var(--muted-2);padding:0 2px}
+.update-badge.on{color:#7fd7a2}
+.update-card .vk-meta{min-height:0;margin:0 0 8px}
+
+.modal-hint{color:var(--muted-2);font-size:12px;line-height:1.5;margin:0 0 16px}

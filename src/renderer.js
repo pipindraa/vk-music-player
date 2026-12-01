@@ -414,18 +414,25 @@ audio.volume = Number($('#volume').value);
 if (localStorage.getItem('theme') === 'light') document.body.classList.add('light');
 setShuffle(state.shuffle, { silent: true });
 
-let updateState = { state: 'idle', version: null, percent: 0 };
+let updateState = { state: 'idle', version: null, percent: 0, hasToken: false };
 
 function setUpdateUI(patch = {}) {
   updateState = { ...updateState, ...patch };
   const s = updateState;
   const ver = $('#app-version');
   const label = $('#update-state');
+  const badge = $('#update-badge');
   const action = $('#update-action');
   const check = $('#update-check');
   const prog = $('#update-progress');
   const bar = $('#update-progress-bar');
   if (ver) ver.textContent = `v${s.installed || state.appVersion || '…'}`;
+  if (badge) {
+    // Значок-замок: сохранён ли токен GitHub для приватных релизов.
+    badge.textContent = s.hasToken ? '•' : '🔒';
+    badge.title = s.hasToken ? 'Токен GitHub сохранён' : 'Нужен токен GitHub для обновлений';
+    badge.classList.toggle('on', Boolean(s.hasToken));
+  }
   const map = {
     idle: 'Обновления: не проверялись',
     checking: 'Проверяю обновления…',
@@ -434,19 +441,73 @@ function setUpdateUI(patch = {}) {
     downloading: `Скачивание… ${s.percent || 0}%`,
     downloaded: `v${s.version} готова к установке`,
     dev: 'Dev-режим: автообновление в .exe',
-    // Репозиторий приватный: GitHub отвечает 404 без токена, это не поломка.
-    error: /404/.test(s.message || '') ? 'Репозиторий приватный — проверяйте релизы вручную' : `Ошибка: ${s.message || 'не удалось проверить'}`,
+    'need-token': 'Нужен токен GitHub для проверки обновлений',
+    error: s.authProblem
+      ? 'Токен GitHub не подошёл — обновите его в ⚙'
+      : `Ошибка: ${s.message || 'не удалось проверить'}`,
   };
   if (label) label.textContent = map[s.state] || s.state;
   if (prog) prog.hidden = s.state !== 'downloading';
   if (bar) bar.style.width = `${s.percent || 0}%`;
   if (check) check.disabled = s.state === 'checking' || s.state === 'downloading';
   if (action) {
-    // Репозиторий приватный — автоскачивание может не работать, тогда ведём на страницу релизов.
-    const manual = s.state === 'error';
-    action.hidden = !['available', 'downloaded', 'error'].includes(s.state);
-    action.textContent = s.state === 'downloaded' ? 'Установить' : manual ? 'Открыть релизы' : 'Скачать';
+    // Если доступ к релизам не настроен, «Скачать» ведёт к вводу токена.
+    const needToken = s.state === 'need-token' || s.authProblem;
+    action.hidden = !['available', 'downloaded', 'error', 'need-token'].includes(s.state);
+    action.textContent = s.state === 'downloaded' ? 'Установить' : needToken ? 'Ввести токен' : 'Скачать';
     action.disabled = false;
+  }
+}
+
+function openUpdateModal() {
+  const modal = $('#update-modal');
+  if (!modal) return;
+  modal.hidden = false;
+  const status = $('#update-modal-status');
+  status.className = 'modal-status';
+  status.textContent = updateState.hasToken
+    ? `Токен сохранён: ${updateState.tokenHint}. Вставьте новый, чтобы заменить.`
+    : 'Без токена приложение не сможет проверить обновления, но музыка работает как обычно.';
+  const input = $('#update-token-input');
+  input.value = '';
+  setTimeout(() => input.focus(), 30);
+}
+
+function closeUpdateModal() {
+  const modal = $('#update-modal');
+  if (modal) modal.hidden = true;
+}
+
+async function saveUpdateToken() {
+  const input = $('#update-token-input');
+  const status = $('#update-modal-status');
+  const button = $('#update-token-save');
+  const value = String(input.value || '').trim();
+  if (!value) {
+    status.className = 'modal-status error';
+    status.textContent = 'Вставьте токен — пустое поле ничего не сохранит.';
+    return;
+  }
+  button.disabled = true;
+  status.className = 'modal-status';
+  status.textContent = 'Проверяю доступ к репозиторию…';
+  try {
+    const result = await window.musicAPI.updateTokenSet(value);
+    if (result?.state === 'ok') {
+      setUpdateUI({ hasToken: true, tokenHint: result.hint, state: 'idle' });
+      status.className = 'modal-status ok';
+      status.textContent = `Токен работает. Последний релиз: ${result.tag || 'найден'}. Теперь можно проверять обновления.`;
+      input.value = '';
+      setTimeout(closeUpdateModal, 1400);
+    } else {
+      status.className = 'modal-status error';
+      status.textContent = result?.message || 'Токен не принят.';
+    }
+  } catch (error) {
+    status.className = 'modal-status error';
+    status.textContent = error.message;
+  } finally {
+    button.disabled = false;
   }
 }
 
@@ -454,17 +515,40 @@ async function initUpdates() {
   if (!window.musicAPI.getVersion) return;
   try {
     state.appVersion = await window.musicAPI.getVersion();
-    setUpdateUI({ state: 'idle', installed: state.appVersion });
+    let updates = { hasToken: false, tokenHint: '' };
+    try {
+      const settings = await window.musicAPI.getSettings();
+      if (settings?.updates) updates = settings.updates;
+    } catch { /* настройки недоступны — работаем без токена */ }
+    setUpdateUI({ state: 'idle', installed: state.appVersion, ...updates });
     window.musicAPI.onUpdateStatus?.((p) => setUpdateUI(p));
     $('#update-check')?.addEventListener('click', async () => {
       setUpdateUI({ state: 'checking' });
       const r = await window.musicAPI.checkForUpdates();
       if (r?.state === 'dev') setUpdateUI({ state: 'dev' });
-      else if (r?.state === 'error') setUpdateUI({ state: 'error', message: r.message });
+      else if (r?.state === 'need-token') setUpdateUI({ state: 'need-token', hasToken: false });
+      else if (r?.state === 'error') setUpdateUI({ state: 'error', message: r.message, authProblem: r.authProblem });
+    });
+    $('#update-settings')?.addEventListener('click', openUpdateModal);
+    $('#update-modal-close')?.addEventListener('click', closeUpdateModal);
+    $('#update-modal-cancel')?.addEventListener('click', closeUpdateModal);
+    $('#update-open-token')?.addEventListener('click', () => window.musicAPI.openUpdateToken?.());
+    $('#update-open-releases')?.addEventListener('click', () => window.musicAPI.openReleases?.());
+    $('#update-token-save')?.addEventListener('click', saveUpdateToken);
+    $('#update-token-clear')?.addEventListener('click', async () => {
+      await window.musicAPI.updateTokenClear();
+      setUpdateUI({ hasToken: false, tokenHint: '', state: 'idle' });
+      closeUpdateModal();
+    });
+    $('#update-modal')?.addEventListener('click', (event) => {
+      if (event.target.id === 'update-modal') closeUpdateModal();
+    });
+    document.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && !$('#update-modal')?.hidden) closeUpdateModal();
     });
     $('#update-action')?.addEventListener('click', async () => {
-      if (updateState.state === 'error') {
-        await window.musicAPI.openReleases();
+      if (updateState.state === 'need-token' || updateState.authProblem) {
+        openUpdateModal();
       } else if (updateState.state === 'available') {
         setUpdateUI({ state: 'downloading', percent: 0 });
         const r = await window.musicAPI.downloadUpdate();
