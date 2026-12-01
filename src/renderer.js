@@ -165,6 +165,17 @@ function renderSidebar() {
 // Обложка плейлиста — обложка одного из его треков: у плейлистов нет
 // собственного artwork, поэтому лицо подборки задаёт первая композиция
 // с найденной картинкой. Если у первого трека обложки нет, пробуем следующие.
+// Уже занятые другими подборками картинки пропускаем: два одинаковых
+// квадрата в списке выглядят как ошибка.
+function usedPlaylistCovers(exceptKey) {
+  const used = new Set();
+  for (const [key, url] of state.covers) {
+    if (!key.startsWith('playlist\u0000') || key === exceptKey) continue;
+    used.add(url);
+  }
+  return used;
+}
+
 function queuePlaylistCovers() {
   if (!state.library) return;
   for (const playlist of state.library.playlists || []) {
@@ -173,8 +184,12 @@ function queuePlaylistCovers() {
     if (state.coverQueue.some((item) => item.playlistKey === key)) continue;
     const tracks = state.library.tracks.filter((item) => item.playlist === playlist.name);
     if (!tracks.length) continue;
-    // Сначала тот трек, чья обложка уже загружена в этой сессии.
-    const known = tracks.find((item) => state.covers.has(coverKey(item)));
+    // Сначала тот трек, чья обложка уже загружена в этой сессии и свободна.
+    const used = usedPlaylistCovers(key);
+    const known = tracks.find((item) => {
+      const url = state.covers.get(coverKey(item));
+      return url && !used.has(url);
+    });
     if (known) {
       const url = state.covers.get(coverKey(known));
       state.covers.set(key, url);
@@ -207,7 +222,8 @@ function requestPlaylistCovers() {
       const key = `playlist\u0000${playlist.name}`;
       try {
         const result = await window.musicAPI.getPlaylistCover(playlist.name);
-        if (result?.url) {
+        // Картинка, уже занятая другой подборкой, здесь не годится.
+        if (result?.url && !usedPlaylistCovers(key).has(result.url)) {
           state.covers.set(key, result.url);
           applyPlaylistCover(key, result.url);
         } else {
@@ -279,12 +295,16 @@ function pumpCovers() {
     state.coverBusy += 1;
     window.musicAPI.getCover(track.artist, track.title)
       .then((result) => {
-        if (result?.url) {
+        const taken = track.playlistKey && result?.url
+          ? usedPlaylistCovers(track.playlistKey).has(result.url)
+          : false;
+        if (result?.url && !taken) {
           state.covers.set(key, result.url);
           if (track.playlistKey) applyPlaylistCover(track.playlistKey, result.url);
           else applyCoverToDom(track, result.url);
         } else if (track.playlistCandidates && track.playlistIndex + 1 < track.playlistCandidates.length) {
-          // Обложки первого трека нет — пробуем следующий из того же плейлиста.
+          // Обложки первого трека нет (или она уже занята другой подборкой) —
+          // пробуем следующий трек из того же плейлиста.
           const next = track.playlistCandidates[track.playlistIndex + 1];
           state.coverQueue.push({ ...next, id: track.id, playlistKey: track.playlistKey, playlistCandidates: track.playlistCandidates, playlistIndex: track.playlistIndex + 1 });
         } else {
