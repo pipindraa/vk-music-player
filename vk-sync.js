@@ -376,6 +376,8 @@ class VkSync {
     const downloaded = [];
     let skippedNoUrl = 0;
     if (downloadFiles) {
+      // Заранее знаем, у кого нет ссылки: прогресс не должен обещать скачивание.
+      const withoutUrl = new Set(plan.missing.filter((item) => !item.audio.url).map((item) => item.key));
       for (let index = 0; index < plan.missing.length; index += 1) {
         const item = plan.missing[index];
         this.emit({
@@ -384,6 +386,7 @@ class VkSync {
           total: plan.missing.length,
           artist: item.artist,
           title: item.title,
+          noUrl: withoutUrl.has(item.key),
         });
         // Архивные записи («Аудиозаписи») бывают без прямой ссылки.
         if (!item.audio.url) {
@@ -424,7 +427,9 @@ class VkSync {
     });
 
     // Обложки: свежие записи важнее всего, их и обрабатываем первыми.
-    // Уже закэшированные не трогаем — лимит тратится только на новые.
+    // Уже закэшированные и те, где поиск однажды не дал результата, не трогаем —
+    // лимит тратится только на новые. Иначе редкие треки без обложки каждый
+    // прогон занимают весь лимит, и свежие записи остаются без картинки.
     if (this.coverCache) {
       const candidates = [];
       for (const audio of plan.records) {
@@ -437,7 +442,7 @@ class VkSync {
         candidates.push({ audio, artist, title });
         if (candidates.length >= coverLimit) break;
       }
-      summary.covers = await this.syncCovers(candidates, coverLimit);
+      if (candidates.length) summary.covers = await this.syncCovers(candidates, coverLimit);
     }
 
     // Удалённые в ВК убираем только если файл скачал сам плеер.

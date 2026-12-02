@@ -141,10 +141,15 @@ class CoverCache {
   constructor(directory) {
     this.directory = directory;
     this.indexPath = path.join(directory, 'index.json');
+    // Промахи храним рядом с индексом, чтобы они переживали перезапуск.
+    // Иначе редкие треки без обложки каждый запуск заново тратят лимит поиска,
+    // и новые треки обложек не получают.
+    this.missesPath = path.join(directory, 'misses.json');
     this.index = null;
     this.inflight = new Map();
     // Треки, для которых обложку уже искали и не нашли — чтобы не долбить сеть.
-    this.misses = new Set();
+    this.misses = null;
+    this.missesSaved = new Set();
   }
 
   async load() {
@@ -155,6 +160,41 @@ class CoverCache {
       this.index = {};
     }
     return this.index;
+  }
+
+  async loadMisses() {
+    if (this.misses) return this.misses;
+    try {
+      const raw = JSON.parse(await fs.readFile(this.missesPath, 'utf8'));
+      const list = Array.isArray(raw?.keys) ? raw.keys : [];
+      this.misses = new Set(list.filter((key) => typeof key === 'string'));
+    } catch {
+      this.misses = new Set();
+    }
+    return this.misses;
+  }
+
+  // Отдельный файл, чтобы не раздувать индекс обложек и не терять промахи при
+  // записи индекса. Храним не больше 5000 записей: старые можно поискать снова.
+  async persistMisses() {
+    const misses = await this.loadMisses();
+    const keys = [...misses].slice(-5000);
+    this.misses = new Set(keys);
+    await fs.mkdir(this.directory, { recursive: true });
+    const tmp = `${this.missesPath}.tmp`;
+    const payload = JSON.stringify({ version: 1, keys, updatedAt: new Date().toISOString() });
+    await fs.writeFile(tmp, payload, 'utf8');
+    await fs.rename(tmp, this.missesPath).catch(async () => {
+      await fs.writeFile(this.missesPath, payload, 'utf8');
+    });
+  }
+
+  async markMiss(key) {
+    const misses = await this.loadMisses();
+    if (misses.has(key)) return;
+    misses.add(key);
+    this.missesSaved.add(key);
+    await this.persistMisses().catch(() => {});
   }
 
   async persist() {
@@ -186,16 +226,18 @@ class CoverCache {
       album: meta.album || '',
       source: meta.source || 'manual',
     };
-    this.misses.delete(key);
+    this.misses?.delete(key);
     await this.persist();
     return { file: target, artist: index[key].artist, album: index[key].album, cached: false };
   }
 
+  // Кэш обложки есть? Промахи учитываются отдельно: у трека без обложки
+  // поиск уже выполнялся, и повторять его каждый запуск бессмысленно.
   async has(artist, title) {
     const index = await this.load();
     const key = CoverCache.key(artist, title);
     const cached = index[key];
-    if (!cached) return false;
+    if (!cached) return (await this.loadMisses()).has(key);
     try {
       await fs.access(path.join(this.directory, cached.file));
       return true;
@@ -203,6 +245,11 @@ class CoverCache {
       delete index[key];
       return false;
     }
+  }
+
+  // Обложку уже искали и не нашли — синхронизации не нужно тратить на это лимит.
+  async isMiss(artist, title) {
+    return (await this.loadMisses()).has(CoverCache.key(artist, title));
   }
 
   // Только кэш, без обращения к сети: нужно, чтобы быстро найти обложку
@@ -235,7 +282,7 @@ class CoverCache {
         delete index[key];
       }
     }
-    if (this.misses.has(key)) return null;
+    if ((await this.loadMisses()).has(key)) return null;
     if (this.inflight.has(key)) return this.inflight.get(key);
 
     const task = this.lookup(artist, title, key).finally(() => this.inflight.delete(key));
@@ -252,13 +299,13 @@ class CoverCache {
       if (hit) break;
     }
     if (!hit) {
-      this.misses.add(key);
+      await this.markMiss(key);
       return null;
     }
 
     const buffer = await fetchImage(hit.art);
     if (!buffer) {
-      this.misses.add(key);
+      await this.markMiss(key);
       return null;
     }
 
@@ -268,6 +315,7 @@ class CoverCache {
     await fs.writeFile(target, buffer);
     const index = await this.load();
     index[key] = { file, artist: hit.artist, title: hit.title, album: hit.album, source: hit.source };
+    this.misses?.delete(key);
     await this.persist();
     return { file: target, artist: hit.artist, album: hit.album, cached: false };
   }

@@ -1187,10 +1187,13 @@ function bindVkEvents() {
       });
     } else if (payload.type === 'progress') {
       const percent = payload.total ? Math.round((payload.index / payload.total) * 100) : 0;
+      // У архивных записей ссылки нет: показываем это честно, а не «качаю».
       setVkUI({
         syncing: true,
         percent,
-        status: `Качаю ${payload.index} из ${payload.total}: ${payload.artist} — ${payload.title}`,
+        status: payload.noUrl
+          ? `Проверяю ${payload.index} из ${payload.total}: ${payload.artist} — ${payload.title}`
+          : `Качаю ${payload.index} из ${payload.total}: ${payload.artist} — ${payload.title}`,
       });
     } else if (payload.type === 'cover') {
       // skipped — записи без превью в ВК: их обложку ищет сам кэш, это не сбой.
