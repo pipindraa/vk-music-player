@@ -15,6 +15,10 @@ const REQUEST_TIMEOUT_MS = 20000;
 const DOWNLOAD_TIMEOUT_MS = 120000;
 const PAGE_SIZE = 200;
 const MAX_AUDIO = 10000;
+// После синхронизации перепроверяем, что каждая запись ВК действительно нашлась
+// на диске. Иначе «990 из 994» остаётся на совести памяти о прошлых прогонах:
+// файл могли переименовать, и расхождение всплывёт только через месяц.
+const VERIFY_FILES = true;
 const UA = 'MoyaMuzyka/1.0 (local music player)';
 
 // VK отвечает на эти коды понятной причиной; остальное показываем как есть.
@@ -77,6 +81,16 @@ async function callApi(method, params, token, baseUrl = API_URL) {
     throw new VkError(code, message, method);
   }
   return data.response;
+}
+
+// Превью альбома из записи ВК, от крупного к мелкому. Пустой список означает,
+// что у записи нет обложки и её надо искать в каталогах.
+function albumThumbs(audio) {
+  return [
+    audio?.album?.thumb?.photo_1200,
+    audio?.album?.thumb?.photo_600,
+    audio?.album?.thumb?.photo_270,
+  ].filter(Boolean);
 }
 
 // Имя файла: как в прошлой синхронизации — «Исполнитель - Название.mp3».
@@ -256,15 +270,14 @@ class VkSync {
   // из которого берёт картинки плеер, — трек появляется сразу с обложкой.
   async syncCover(audio) {
     if (!this.coverCache) return false;
+    const candidates = albumThumbs(audio);
+    // Без превью в записи ВК обложку ищет сам кэш по названию (iTunes/Deezer).
+    // Считать это неудачей синхронизации нельзя — иначе счётчик всегда «0 из 24».
+    if (!candidates.length) return false;
     // Ключ должен совпасть с тем, что покажет плеер: он чистит название от
     // приписок и повторов, поэтому сохраняем обложку под тем же видом.
     const artist = stripJunk(audio.artist) || 'Неизвестный исполнитель';
     const title = cleanTitle(stripJunk(audio.title), artist) || 'Без названия';
-    const candidates = [
-      audio.album?.thumb?.photo_1200,
-      audio.album?.thumb?.photo_600,
-      audio.album?.thumb?.photo_270,
-    ].filter(Boolean);
     for (const candidate of candidates) {
       try {
         const response = await fetchWithTimeout(candidate, { headers: { 'user-agent': UA } }, REQUEST_TIMEOUT_MS * 2);
@@ -290,18 +303,38 @@ class VkSync {
     let done = 0;
     let cursor = 0;
     let failed = 0;
+    let skipped = 0;
     const worker = async () => {
       while (cursor < prepared.length) {
         const item = prepared[cursor];
         cursor += 1;
-        const ok = await this.syncCover(item.audio || item);
-        if (ok) done += 1; else failed += 1;
-        this.emit({ type: 'cover', done, failed, total: prepared.length });
+        // Порядок: превью ВК → каталоги iTunes/Deezer (общий кэш плеера).
+        const ok = (await this.syncCover(item.audio || item))
+          || await this.syncCoverFromCatalog(item);
+        if (ok) done += 1;
+        else if (!albumThumbs(item.audio || item).length) skipped += 1;
+        else failed += 1;
+        this.emit({ type: 'cover', done, failed, skipped, total: prepared.length });
       }
     };
     // Четыре параллельных запроса — достаточно быстро и не выглядит как флуд.
     await Promise.all(Array.from({ length: 4 }, worker));
     return done;
+  }
+
+  // У записи нет превью ВК — ищем обложку по исполнителю и названию.
+  async syncCoverFromCatalog(item) {
+    if (!this.coverCache) return false;
+    if (albumThumbs(item.audio || item).length) return false;
+    const artist = item.artist || stripJunk(item.audio?.artist) || '';
+    const title = item.title || cleanTitle(stripJunk(item.audio?.title), artist) || '';
+    if (!artist || !title) return false;
+    try {
+      const saved = await this.coverCache.get(artist, title);
+      return Boolean(saved);
+    } catch {
+      return false;
+    }
   }
 
   run(token, options = {}) {
@@ -421,13 +454,49 @@ class VkSync {
       await this.persist();
     }
 
+    // Самопроверка: каждая запись ВК должна найтись на диске. Память о прошлых
+    // прогонах могла устареть — файл переименовали или перенесли.
+    if (VERIFY_FILES && downloadFiles) {
+      summary.unverified = await this.#verify(plan.records);
+    }
+
     state.lastSyncAt = summary.lastSyncAt;
-    state.lastError = summary.failed.length ? `Не скачалось: ${summary.failed.length}` : null;
+    state.lastError = summary.failed.length
+      ? `Не скачалось: ${summary.failed.length}`
+      : null;
     await this.persist();
     await this.writeOrder(state.order);
 
     this.emit({ type: 'done', ...summary });
     return summary;
+  }
+
+  // Сверка «список ВК против диска» без доверия к state.files: смотрим только
+  // реально существующие имена. Возвращает записи, которых на диске нет.
+  async #verify(records) {
+    const names = await this.listDirectory();
+    const byName = new Set(names.map((name) => name.toLocaleLowerCase()));
+    const byKey = new Set();
+    for (const name of names) {
+      const parsed = splitFileName(name);
+      const key = trackKey(parsed.artist, parsed.title);
+      if (key !== '\u0000') byKey.add(key);
+    }
+    const unverified = [];
+    for (const audio of records) {
+      const artist = audio.artist || '';
+      const title = audio.title || '';
+      const expected = safeFileName(artist, title);
+      if (byName.has(expected.toLocaleLowerCase())) continue;
+      if (byKey.has(trackKey(artist, title))) continue;
+      unverified.push({
+        id: audioId(audio),
+        artist,
+        title,
+        reason: audio.url ? 'missing' : 'no-url',
+      });
+    }
+    return unverified;
   }
 
   // Порядок «как в ВК» для сканера библиотеки: новые записи сверху.

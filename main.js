@@ -208,6 +208,9 @@ async function runVkSync(options = {}) {
           removed: summary.removed,
           failed: summary.failed.length,
           noUrl: summary.noUrl || 0,
+          // Записи ВК, которых после синхронизации нет на диске. Пустой список —
+          // значит «всё на месте», и это видно из настроек, а не только из лога.
+          missing: Array.isArray(summary.unverified) ? summary.unverified.length : null,
         },
       });
       return { state: 'ok', summary };

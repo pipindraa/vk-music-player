@@ -981,11 +981,13 @@ function setVkUI(patch = {}) {
     } else if (state.vk.lastSync?.error) {
       meta.textContent = state.vk.lastSync.error;
     } else if (state.vk.lastSync) {
-      const { downloaded = 0, covers = 0, removed = 0, at } = state.vk.lastSync;
+      const { downloaded = 0, covers = 0, removed = 0, missing, at } = state.vk.lastSync;
       const parts = [];
       if (downloaded) parts.push(`скачано ${downloaded}`);
       if (covers) parts.push(`обложек ${covers}`);
       if (removed) parts.push(`удалено ${removed}`);
+      // missing — сколько записей ВК после сверки не нашлось на диске.
+      if (missing) parts.push(`нет на диске ${missing}`);
       meta.textContent = parts.length
         ? `Последняя синхронизация: ${parts.join(', ')}`
         : `Всё на месте · ${formatSyncMoment(at)}`;
@@ -1116,15 +1118,22 @@ async function runVkSync() {
   if (s.removed) parts.push(`удалено ${s.removed}`);
   if (s.noUrl) parts.push(`без ссылки ${s.noUrl}`);
   if (s.failed?.length) parts.push(`ошибок ${s.failed.length}`);
+  // Сверка с диском: показываем только то, что ВК отдаёт со ссылкой, но чего
+  // на диске нет. Иначе «без ссылки 186» пугает, хотя 182 из них уже скачаны.
+  const missingFiles = Array.isArray(s.unverified)
+    ? s.unverified.filter((item) => item.reason !== 'no-url')
+    : [];
+  if (missingFiles.length) parts.push(`нет на диске ${missingFiles.length}`);
   setVkUI({
     syncing: false,
     percent: 100,
-    status: parts.length ? `Готово: ${parts.join(', ')}` : 'Новых треков нет — всё на месте',
+    status: parts.length ? `Готово: ${parts.join(', ')}` : 'Всё на месте — новых треков нет',
     lastSync: {
       at: s.lastSyncAt,
       downloaded: s.downloaded,
       covers: s.covers,
       removed: s.removed,
+      missing: Array.isArray(s.unverified) ? s.unverified.length : null,
     },
   });
   // Если что-то появилось на диске — перечитываем библиотеку.
@@ -1184,9 +1193,11 @@ function bindVkEvents() {
         status: `Качаю ${payload.index} из ${payload.total}: ${payload.artist} — ${payload.title}`,
       });
     } else if (payload.type === 'cover') {
+      // skipped — записи без превью в ВК: их обложку ищет сам кэш, это не сбой.
+      const skipped = payload.skipped ? `, поиском ${payload.skipped}` : '';
       setVkUI({
         syncing: true,
-        status: `Обложки: ${payload.done} из ${payload.total}`,
+        status: `Обложки: ${payload.done} из ${payload.total}${skipped}`,
       });
     } else if (payload.type === 'error') {
       setVkUI({ syncing: false, status: `Ошибка: ${payload.message}` });

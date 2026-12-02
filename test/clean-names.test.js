@@ -50,3 +50,10 @@ test('не трогает нормальные названия', () => {
   assert.equal(cleanText('Bad Guy (Remastered)'), 'Bad Guy (Remastered)');
   assert.equal(cleanText('Kill Yourself (Part III)'), 'Kill Yourself (Part III)');
 });
+
+test('диакритика не мешает узнать тот же трек', () => {
+  // cafuné на диске оказался «cafune» — без нормализации ключ терял «é» целиком.
+  assert.equal(partKey('cafuné'), partKey('cafune'));
+  assert.equal(partKey('Beyoncé'), partKey('Beyonce'));
+  assert.equal(partKey('Motörhead'), partKey('Motorhead'));
+});

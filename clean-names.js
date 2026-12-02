@@ -70,6 +70,11 @@ const ARTIST_SPLIT = /\s*(&|\+|\bx\b|\bх\b|,|\bfeat\.?\b|\bft\.?\b)\s*/i;
 function partKey(part) {
   return part
     .toLowerCase()
+    // Диакритика: «cafuné» и «cafune» — один исполнитель. Раскладываем в NFD и
+    // выбрасываем комбинирующие знаки, иначе «é» выпадала из ключа целиком
+    // (латиница с ударением не проходит фильтр ниже).
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
     .replace(/ё/g, 'е')
     .replace(/\$/g, 's')
     .replace(/[^0-9a-zа-я\u3040-\u30ff\u4e00-\u9fff]+/g, '');
