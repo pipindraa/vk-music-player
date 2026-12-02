@@ -80,6 +80,8 @@
           <div class="hero-actions">
             <button class="primary-button" id="play-all">▶ Слушать всё</button>
             <button class="secondary-button" id="shuffle-all">⤨ Перемешать</button>
+            <button class="secondary-button" id="playlist-add" title="Добавить треки в этот плейлист">＋ Добавить треки</button>
+            <button class="secondary-button" id="playlist-create" title="Создать свой плейлист">＋ Новый плейлист</button>
             <span class="hero-note" id="hero-note"></span>
           </div>
         </div>
@@ -87,15 +89,15 @@
 
       <section class="toolbar">
         <div class="tabs" role="tablist">
-          <button class="tab active" data-filter="all">Все треки</button>
-          <button class="tab" data-filter="myMusic">Моя музыка</button>
+          <button class="tab" data-filter="all">Все треки</button>
+          <button class="tab active" data-filter="myMusic">Моя музыка</button>
           <button class="tab" data-filter="playlist">Плейлисты</button>
         </div>
         <div class="sort-control">
           <label for="sort-select">Сортировка</label>
           <select id="sort-select">
-            <option value="default">По алфавиту</option>
             <option value="recent">Сначала новые</option>
+            <option value="alpha">По алфавиту</option>
             <option value="artist">По исполнителю</option>
           </select>
         </div>
@@ -190,6 +192,45 @@
         <div class="modal-actions-right">
           <button class="secondary-button" id="update-modal-cancel">Отмена</button>
           <button class="primary-button" id="update-token-save">Сохранить и проверить</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="playlist-modal" hidden>
+    <div class="modal-card playlist-modal-card" role="dialog" aria-modal="true" aria-labelledby="playlist-modal-title">
+      <div class="modal-head">
+        <div>
+          <div class="eyebrow">ПОПОЛНЕНИЕ ПЛЕЙЛИСТА</div>
+          <h2 id="playlist-modal-title">Добавить треки</h2>
+        </div>
+        <button class="icon-button" id="playlist-modal-close" title="Закрыть">×</button>
+      </div>
+      <p class="modal-text" id="playlist-modal-text"></p>
+      <label class="modal-field">
+        <span>Куда</span>
+        <select id="playlist-target"></select>
+      </label>
+      <label class="search-box playlist-search">
+        <span>⌕</span>
+        <input id="playlist-search" type="search" placeholder="Найти трек в библиотеке" autocomplete="off">
+      </label>
+      <div class="playlist-new-row" id="playlist-new-row" hidden>
+        <input id="playlist-new-name" type="text" maxlength="60" placeholder="Название нового плейлиста" autocomplete="off">
+        <button class="primary-button" id="playlist-new-confirm">Создать</button>
+        <button class="secondary-button" id="playlist-new-cancel">Отмена</button>
+      </div>
+      <div class="pick-summary"><span id="playlist-pick-count">Ничего не выбрано</span><button class="text-button" id="playlist-clear-pick" hidden>Снять выбор</button></div>
+      <div class="pick-list" id="playlist-pick-list"></div>
+      <div class="modal-status" id="playlist-modal-status"></div>
+      <div class="modal-actions">
+        <span class="modal-actions-left">
+          <button class="secondary-button" id="playlist-new-inline">＋ Новый плейлист</button>
+          <button class="secondary-button" id="playlist-import-files" title="Добавить файлы с диска">＋ Файлы с диска</button>
+        </span>
+        <div class="modal-actions-right">
+          <button class="secondary-button" id="playlist-modal-cancel">Отмена</button>
+          <button class="primary-button" id="playlist-add-confirm" disabled>Добавить</button>
         </div>
       </div>
     </div>

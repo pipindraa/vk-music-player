@@ -183,6 +183,14 @@ async function scanLibrary(rootDirectory, options = {}) {
   for (const track of tracks) {
     playlistCounts.set(track.playlist, (playlistCounts.get(track.playlist) || 0) + 1);
   }
+  // «Свои» подборки пользователя можно пополнять, чужие перенесённые — только
+  // слушать. Список приходит из настроек плеера.
+  const editable = new Set(Array.isArray(options.editablePlaylists) ? options.editablePlaylists : []);
+  // Только что созданный плейлист ещё пуст: в подсчёте по файлам его нет, но
+  // выбрать его целью нужно сразу, поэтому добавляем нулевую запись.
+  for (const name of editable) {
+    if (!playlistCounts.has(name)) playlistCounts.set(name, 0);
+  }
 
   return {
     root,
@@ -191,7 +199,12 @@ async function scanLibrary(rootDirectory, options = {}) {
     uniqueTracks: orderedUniqueTracks,
     hasVkOrder: Boolean(vkOrder),
     playlists: [...playlistCounts.entries()]
-      .map(([name, count]) => ({ name, count }))
+      .map(([name, count]) => ({
+        name,
+        count,
+        collection: name === 'Моя музыка' ? 'myMusic' : 'playlist',
+        editable: name !== 'Моя музыка' && editable.has(name),
+      }))
       .sort((a, b) => a.name.localeCompare(b.name, 'ru')),
   };
 }

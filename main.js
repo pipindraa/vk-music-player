@@ -10,6 +10,7 @@ const { VkSync } = require('./vk-sync');
 const { VkLogin, probeToken } = require('./vk-login');
 const { CoverCache } = require('./covers');
 const { LoudnessStore } = require('./loudness-store');
+const { PlaylistStore, PlaylistError } = require('./playlists');
 
 const DEFAULT_LIBRARY = 'D:\\Media\\Музыка';
 // Репозиторий приватный: без токена GitHub отвечает 404, поэтому обновления
@@ -22,6 +23,7 @@ let mainWindow = null;
 let coverCache = null;
 let loudnessStore = null;
 let vkSync = null;
+let playlistStore = null;
 // null — итог ещё не известен; true/false — применился ли приватный фид.
 let updateFeedPrivate = null;
 // Синхронизация идёт в фоне: окно может быть закрыто, результат дописываем в settings.
@@ -275,10 +277,13 @@ ipcMain.handle('settings:get', async () => {
 ipcMain.handle('library:scan', async (_event, requestedPath) => {
   const settings = await readSettings();
   const libraryPath = requestedPath || settings.libraryPath || DEFAULT_LIBRARY;
+  const playlists = playlistsFor(libraryPath);
+  const stored = await playlists.load();
   const result = await scanLibrary(libraryPath, {
     // Порядок из синхронизации главнее дампа: он снят с живого ВК.
     // Файл локальный, поэтому подключаем его всегда — без входа в ВК он тоже нужен.
     orderPaths: [path.join(app.getPath('userData'), 'vk-order.json')],
+    editablePlaylists: stored.editable,
   });
   await saveSettings({ ...settings, libraryPath });
   if (vkSync) vkSync.libraryRoot = libraryPath;
@@ -425,8 +430,10 @@ async function scannedLibrary() {
     && libraryScanCache.path === libraryPath
     && Date.now() - libraryScanCache.at < 120_000;
   if (fresh) return libraryScanCache.library;
+  const stored = await playlistsFor(libraryPath).load();
   const library = await scanLibrary(libraryPath, {
     orderPaths: [path.join(app.getPath('userData'), 'vk-order.json')],
+    editablePlaylists: stored.editable,
   });
   libraryScanCache = { at: Date.now(), path: libraryPath, library };
   return library;
@@ -452,6 +459,116 @@ ipcMain.handle('loudness:set', async (_event, entries) => {
 });
 
 ipcMain.handle('app:version', () => app.getVersion());
+
+// ---- Плейлисты -------------------------------------------------------------
+
+function playlistsFor(libraryPath) {
+  const root = normalizeLibraryRoot(libraryPath);
+  if (!playlistStore || playlistStore.libraryRoot !== root) {
+    playlistStore = new PlaylistStore({ libraryRoot: root, userDataDir: app.getPath('userData') });
+  }
+  return playlistStore;
+}
+
+async function currentPlaylistStore() {
+  const settings = await readSettings();
+  return playlistsFor(settings.libraryPath);
+}
+
+function playlistFailure(error) {
+  if (error instanceof PlaylistError) return { state: 'error', code: error.code, message: error.message };
+  return { state: 'error', code: 'io', message: error?.message || String(error) };
+}
+
+ipcMain.handle('playlists:state', async () => {
+  try {
+    return { state: 'ok', ...(await (await currentPlaylistStore()).state()) };
+  } catch (error) {
+    return playlistFailure(error);
+  }
+});
+
+// Список подборок, которые пользователь разрешил менять, — после пересканирования
+// библиотека сама пометит их как редактируемые.
+ipcMain.handle('playlists:editable', async (_event, names) => {
+  const store = await currentPlaylistStore();
+  const wanted = Array.isArray(names) ? names.filter((name) => typeof name === 'string' && name.trim()) : [];
+  const state = await store.load();
+  state.editable = [...new Set(wanted.map((name) => String(name).trim()))];
+  await store.save();
+  libraryScanCache = { at: 0, path: '', library: null };
+  return { state: 'ok', editable: [...state.editable] };
+});
+
+ipcMain.handle('playlists:create', async (_event, name) => {
+  try {
+    const created = await (await currentPlaylistStore()).create(name);
+    libraryScanCache = { at: 0, path: '', library: null };
+    return { state: 'ok', ...created };
+  } catch (error) {
+    return playlistFailure(error);
+  }
+});
+
+// Добавление копирует файл: оригинал в «Моей музыке» или в чужой подборке
+// остаётся нетронутым, а в плейлисте появляется полноценная своя копия.
+ipcMain.handle('playlists:add', async (_event, name, filePaths) => {
+  try {
+    const results = await (await currentPlaylistStore()).addTracks(name, filePaths);
+    if (results.some((item) => item.state === 'added')) {
+      libraryScanCache = { at: 0, path: '', library: null };
+    }
+    return {
+      state: results.some((item) => item.state === 'failed') ? 'partial' : 'ok',
+      added: results.filter((item) => item.state === 'added').length,
+      already: results.filter((item) => item.state === 'already').length,
+      failed: results.filter((item) => item.state === 'failed'),
+      results,
+    };
+  } catch (error) {
+    return playlistFailure(error);
+  }
+});
+
+// Треки не из библиотеки: пользователь выбирает файлы сам в системном окне,
+// плеер копирует их в плейлист. Пути приходят из диалога, а не от страницы,
+// поэтому в файловую систему за пределами выбора ничего не попадает.
+ipcMain.handle('playlists:pick-files', async () => {
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: 'Выберите аудиофайлы',
+    properties: ['openFile', 'multiSelections'],
+    filters: [{ name: 'Аудио', extensions: ['mp3', 'm4a', 'wav', 'ogg', 'flac', 'aac', 'webm'] }],
+  });
+  return { state: result.canceled ? 'cancelled' : 'ok', files: result.canceled ? [] : result.filePaths };
+});
+
+ipcMain.handle('playlists:add-files', async (_event, name, filePaths) => {
+  try {
+    const store = await currentPlaylistStore();
+    const results = await store.addTracks(name, filePaths, { allowExternal: true });
+    if (results.some((item) => item.state === 'added')) {
+      libraryScanCache = { at: 0, path: '', library: null };
+    }
+    return {
+      state: results.some((item) => item.state === 'failed') ? 'partial' : 'ok',
+      added: results.filter((item) => item.state === 'added').length,
+      already: results.filter((item) => item.state === 'already').length,
+      failed: results.filter((item) => item.state === 'failed'),
+    };
+  } catch (error) {
+    return playlistFailure(error);
+  }
+});
+
+ipcMain.handle('playlists:remove-track', async (_event, name, filePath) => {
+  try {
+    const result = await (await currentPlaylistStore()).removeTrack(name, filePath);
+    libraryScanCache = { at: 0, path: '', library: null };
+    return { state: 'ok', ...result };
+  } catch (error) {
+    return playlistFailure(error);
+  }
+});
 
 // Маленький режим: окно сжимается до размеров плеера, полный набор разделов
 // скрывается. Обычные размеры запоминаются, чтобы вернуть всё как было.

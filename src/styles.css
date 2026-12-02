@@ -98,6 +98,7 @@ body.light { color-scheme:light; --bg:#edf1f7; --panel:#fff; --panel-2:#f0f3f8; 
 .modal-status.error{color:#ff8f8f}
 .modal-status.ok{color:#86d9a4}
 .modal-actions{display:flex;justify-content:space-between;gap:12px;align-items:center}
+.modal-actions-left{display:flex;gap:8px;flex-wrap:wrap}
 .modal-actions-right{display:flex;gap:8px}
 .update-btn:disabled{opacity:.55;cursor:default}
 
@@ -116,6 +117,32 @@ body.light { color-scheme:light; --bg:#edf1f7; --panel:#fff; --panel-2:#f0f3f8; 
 .vk-advanced[open] summary{margin-bottom:10px}
 
 .hero-note{color:var(--muted-2);font-size:11px;margin-left:auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:45%}
+
+/* Окно пополнения плейлиста: слева выбор треков, справа ничего не нужно —
+   список один, поэтому окно выше обычного и с собственной прокруткой. */
+.playlist-modal-card{width:min(760px,100%);display:flex;flex-direction:column;max-height:min(86vh,760px)}
+.playlist-search{margin-bottom:10px}
+.pick-summary{display:flex;justify-content:space-between;align-items:center;color:var(--muted);font-size:12px;margin-bottom:8px;min-height:18px}
+.pick-list{flex:1;min-height:180px;overflow:auto;border:1px solid var(--line);border-radius:12px;background:#ffffff04;padding:4px}
+.pick-row{display:flex;align-items:center;gap:10px;padding:7px 9px;border-radius:9px;cursor:pointer}
+.pick-row:hover{background:#ffffff08}
+.pick-row.picked{background:#5b8cff1c}
+.pick-row.pick-locked{opacity:.55;cursor:default}
+.pick-row.pick-locked:hover{background:transparent}
+.pick-row input{accent-color:var(--accent);flex:none}
+.pick-text{flex:1;min-width:0;display:block}
+.pick-text b,.pick-text i{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-style:normal}
+.pick-text b{font-weight:500;font-size:13px}
+.pick-text i{color:var(--muted);font-size:11px;margin-top:1px}
+.pick-where{color:var(--muted-2);font-size:11px;max-width:34%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;flex:none}
+.empty-pick{color:var(--muted);text-align:center;padding:26px 0;font-size:13px}
+.playlist-new-row{display:flex;gap:8px;margin-bottom:10px}
+.playlist-new-row[hidden]{display:none}
+.playlist-new-row input{flex:1;background:#ffffff08;border:1px solid var(--line);border-radius:8px;padding:8px 10px;color:var(--text);font-size:13px}
+.playlist-new-row input:focus{outline:none;border-color:var(--accent)}
+.queue-item{position:relative}
+.queue-add{position:absolute;right:0;top:50%;transform:translateY(-50%);color:var(--muted-2);background:transparent;padding:4px 6px;border-radius:6px;opacity:0}
+.queue-item:hover .queue-add{opacity:1;color:var(--text);background:var(--panel-3)}
 
 /* ---- Маленький плеер --------------------------------------------------- */
 .mini-topline, .mini-progress, .mini-queue-toggle { display:none; }

@@ -1,0 +1,205 @@
+'use strict';
+
+// Пополнение плейлистов. Файл трека копируется в папку подборки, оригинал
+// остаётся на месте. Писать разрешено только в свои подборки: чужие
+// перенесённые плейлисты открываются только для чтения, иначе один клик
+// мог бы испортить чужой порядок и состав.
+
+const fs = require('node:fs/promises');
+const path = require('node:path');
+
+const PLAYLISTS_DIR = 'Плейлисты';
+const MY_MUSIC_DIR = 'Моя музыка';
+const SERVICE_DIR = 'Служебные';
+
+// Подборки, которые пользователь собрал сам.
+const DEFAULT_EDITABLE = ['в машину', 'вайб', 'старость', 'трунь трунь 1.1', 'eternal prime'];
+
+const AUDIO_EXTENSIONS = new Set(['.mp3', '.m4a', '.wav', '.ogg', '.flac', '.webm', '.aac']);
+const RESERVED_NAMES = new Set(['.', '..', MY_MUSIC_DIR, SERVICE_DIR, PLAYLISTS_DIR]);
+
+class PlaylistError extends Error {
+  constructor(code, message) {
+    super(message);
+    this.name = 'PlaylistError';
+    this.code = code;
+  }
+}
+
+function isInside(root, target) {
+  const relative = path.relative(path.resolve(root), path.resolve(target));
+  return Boolean(relative) && !relative.startsWith('..') && !path.isAbsolute(relative);
+}
+
+// Имя подборки становится именем папки, поэтому всё, чем Windows ломает путь,
+// заменяем пробелом. Точки в конце Windows молча отбрасывает — убираем сами.
+function normalizeName(value) {
+  const name = String(value || '')
+    .replace(/[\\/:*?"<>|]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/\.+$/, '')
+    .trim();
+  if (!name) throw new PlaylistError('name', 'Название плейлиста пустое.');
+  if (name.length > 60) throw new PlaylistError('name', 'Название длиннее 60 символов.');
+  if (RESERVED_NAMES.has(name)) throw new PlaylistError('name', `«${name}» — служебная папка, так плейлист назвать нельзя.`);
+  return name;
+}
+
+// «Исполнитель - Трек (2).mp3»: не перезаписываем чужой файл с тем же именем.
+function uniqueFileName(fileName, taken) {
+  const extension = path.extname(fileName);
+  const stem = path.basename(fileName, extension);
+  let candidate = fileName;
+  let counter = 2;
+  while (taken.has(candidate.toLocaleLowerCase())) {
+    candidate = `${stem} (${counter})${extension}`;
+    counter += 1;
+  }
+  return candidate;
+}
+
+class PlaylistStore {
+  constructor({ libraryRoot, userDataDir } = {}) {
+    this.libraryRoot = libraryRoot;
+    this.userDataDir = userDataDir;
+    this.configPath = path.join(userDataDir, 'playlists.json');
+    this.cache = null;
+  }
+
+  get playlistsRoot() {
+    return path.join(this.libraryRoot, PLAYLISTS_DIR);
+  }
+
+  async load() {
+    if (this.cache) return this.cache;
+    let editable = [...DEFAULT_EDITABLE];
+    try {
+      const raw = JSON.parse(await fs.readFile(this.configPath, 'utf8'));
+      if (Array.isArray(raw.editable)) {
+        editable = raw.editable.filter((name) => typeof name === 'string' && name.trim());
+      }
+    } catch { /* файла ещё нет — работаем со списком по умолчанию */ }
+    this.cache = { editable };
+    return this.cache;
+  }
+
+  async save() {
+    const state = await this.load();
+    await fs.mkdir(this.userDataDir, { recursive: true });
+    const payload = JSON.stringify({ ...state, updatedAt: new Date().toISOString() }, null, 1);
+    const tmp = `${this.configPath}.tmp`;
+    await fs.writeFile(tmp, payload, 'utf8');
+    await fs.rename(tmp, this.configPath).catch(() => fs.writeFile(this.configPath, payload, 'utf8'));
+  }
+
+  async state() {
+    const { editable } = await this.load();
+    return { editable: [...editable], directory: this.playlistsRoot };
+  }
+
+  async isEditable(name) {
+    const { editable } = await this.load();
+    return editable.includes(name);
+  }
+
+  async requireEditable(name) {
+    const clean = normalizeName(name);
+    if (!(await this.isEditable(clean))) {
+      throw new PlaylistError('readonly', `«${clean}» — чужой плейлист, менять его нельзя.`);
+    }
+    return clean;
+  }
+
+  async create(name) {
+    const clean = normalizeName(name);
+    const { editable } = await this.load();
+    if (editable.includes(clean)) throw new PlaylistError('exists', `Плейлист «${clean}» уже есть.`);
+    const directory = path.join(this.playlistsRoot, clean);
+    try {
+      await fs.access(directory);
+      throw new PlaylistError('exists', `Плейлист «${clean}» уже есть на диске.`);
+    } catch (error) {
+      if (error instanceof PlaylistError) throw error;
+    }
+    await fs.mkdir(directory, { recursive: true });
+    editable.push(clean);
+    await this.save();
+    return { name: clean, editable: [...editable] };
+  }
+
+  async addTracks(name, filePaths, { allowExternal = false } = {}) {
+    const playlist = await this.requireEditable(name);
+    const directory = path.join(this.playlistsRoot, playlist);
+    const files = Array.isArray(filePaths) ? filePaths : [filePaths];
+    if (!files.length) return [];
+
+    await fs.mkdir(directory, { recursive: true });
+    const entries = await fs.readdir(directory);
+    const taken = new Set(entries.map((entry) => entry.toLocaleLowerCase()));
+    const sizes = new Map();
+    for (const entry of entries) {
+      try {
+        const stat = await fs.stat(path.join(directory, entry));
+        sizes.set(entry.toLocaleLowerCase(), stat.size);
+      } catch { /* файл исчез между чтениями — не страшно */ }
+    }
+
+    const results = [];
+    for (const filePath of files) {
+      const source = path.resolve(String(filePath || ''));
+      const fileName = path.basename(source);
+      try {
+        if (!isInside(this.libraryRoot, source) && !allowExternal) {
+          throw new PlaylistError('outside', 'Этот файл лежит вне библиотеки.');
+        }
+        if (!AUDIO_EXTENSIONS.has(path.extname(source).toLowerCase())) {
+          throw new PlaylistError('type', 'Это не аудиофайл.');
+        }
+        if (path.resolve(path.dirname(source)) === path.resolve(directory)) {
+          results.push({ file: fileName, state: 'already' });
+          continue;
+        }
+        const stat = await fs.stat(source);
+        // Тот же файл уже скопирован (имя и размер совпали) — второй раз не кладём.
+        const existingSize = sizes.get(fileName.toLocaleLowerCase());
+        if (existingSize !== undefined && existingSize === stat.size) {
+          results.push({ file: fileName, state: 'already' });
+          continue;
+        }
+        const target = uniqueFileName(fileName, taken);
+        await fs.copyFile(source, path.join(directory, target));
+        taken.add(target.toLocaleLowerCase());
+        sizes.set(target.toLocaleLowerCase(), stat.size);
+        results.push({ file: target, state: 'added' });
+      } catch (error) {
+        results.push({
+          file: fileName,
+          state: 'failed',
+          message: error instanceof PlaylistError ? error.message : (error?.message || String(error)),
+        });
+      }
+    }
+    return results;
+  }
+
+  async removeTrack(name, filePath) {
+    const playlist = await this.requireEditable(name);
+    const directory = path.join(this.playlistsRoot, playlist);
+    const target = path.resolve(String(filePath || ''));
+    if (!isInside(directory, target)) {
+      throw new PlaylistError('outside', 'Этот файл не из папки плейлиста.');
+    }
+    await fs.rm(target, { force: true });
+    return { file: path.basename(target) };
+  }
+}
+
+module.exports = {
+  DEFAULT_EDITABLE,
+  PlaylistError,
+  PlaylistStore,
+  isInside,
+  normalizeName,
+  uniqueFileName,
+};

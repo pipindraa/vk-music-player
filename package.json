@@ -1,6 +1,6 @@
 {
   "name": "vk-music-player",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Local VK-style music player for a personal music library",
   "main": "main.js",
   "author": "kiril",
@@ -34,6 +34,7 @@
       "main.js",
       "preload.js",
       "music-library.js",
+      "playlists.js",
       "clean-names.js",
       "covers.js",
       "loudness-store.js",
