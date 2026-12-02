@@ -29,6 +29,8 @@ const state = {
     syncing: false,
     status: '',
   },
+  // Открытое меню «Добавить в плейлист» у кнопки «＋».
+  playlistMenu: null,
 };
 
 const $ = (selector) => document.querySelector(selector);
@@ -262,7 +264,7 @@ function artMarkup(track, className = 'mini-art') {
   return `<div class="${className} art-placeholder"><span>${escapeHtml(initial || '♫')}</span></div>`;
 }
 
-function renderTracks() {
+function renderTracks(options = {}) {
   const tracks = visibleTracks();
   updateHeader(tracks);
   const list = $('#track-list');
@@ -274,10 +276,23 @@ function renderTracks() {
   // Держать в DOM тысячи строк незачем: это замедляет любую перерисовку, включая
   // переход в маленький режим. Рисуем первую порцию, остальное дорисовываем
   // по мере прокрутки.
+  const previousCount = state.renderedCount || 0;
   state.rendered = tracks;
   state.renderedCount = 0;
   list.innerHTML = '';
   appendTracksChunk();
+  // Пополнение плейлиста перерисовывает список целиком. Если этого не сделать,
+  // прокрутка отпрыгнет к началу прямо под открытым меню выбора подборки.
+  if (options.keepCount && previousCount > TRACK_PAGE) {
+    const target = Math.min(previousCount, tracks.length);
+    while (state.renderedCount < target) appendTracksChunk();
+  }
+  // Очистка списка обнуляет высоту, и браузер сбрасывает scrollTop. Возвращаем
+  // его вручную — иначе трек, к которому добавляли, уезжает из виду.
+  if (options.keepScroll) {
+    const scroller = document.querySelector('.content');
+    if (scroller) scroller.scrollTop = options.keepScroll;
+  }
   updateHeroArt();
 }
 
@@ -323,12 +338,12 @@ function bindTrackListEvents() {
     const favorite = event.target.closest('[data-favorite]');
     if (favorite) { toggleFavorite(favorite.dataset.favorite); return; }
     const add = event.target.closest('[data-add-track]');
-    if (add) openPlaylistModal({ trackIds: [add.dataset.addTrack] });
+    if (add) openPlaylistMenu({ trackIds: [add.dataset.addTrack], anchor: add });
   });
   // Очередь — то же действие: трек из неё тоже можно положить в свой плейлист.
   $('#queue-list').addEventListener('click', (event) => {
     const add = event.target.closest('[data-queue-add]');
-    if (add) { openPlaylistModal({ trackIds: [add.dataset.queueAdd] }); return; }
+    if (add) { openPlaylistMenu({ trackIds: [add.dataset.queueAdd], anchor: add }); return; }
     const item = event.target.closest('[data-queue-id]');
     if (item) playTrackById(item.dataset.queueId, state.queue);
   });
@@ -345,7 +360,7 @@ function bindInfiniteTracks() {
   }, { passive: true });
 }
 
-function render() { renderSidebar(); renderTracks(); renderQueue(); syncNavState(); }
+function render(options = {}) { renderSidebar(); renderTracks(options); renderQueue(); syncNavState(); }
 
 // Подсветка навигации и вкладок должна совпадать с тем, что на экране:
 // после перехода в плейлист вкладка «Моя музыка» больше не активна.
@@ -680,11 +695,19 @@ async function loadLibrary(libraryPath, options = {}) {
     libraryPath = undefined;
   }
   if (!options.keepModal) $('#track-list').innerHTML = '<div class="loading-state"><div class="spinner"></div><span>Читаем музыку с диска…</span></div>';
+  // Позицию прокрутки снимаем до перерисовки: после очистки списка браузер её
+  // сбрасывает, и добавить трек «на месте» становится невозможно.
+  const scroller = document.querySelector('.content');
+  const keepScroll = options.keepMenu && scroller ? scroller.scrollTop : 0;
   try {
     state.library = await window.musicAPI.scanLibrary(libraryPath);
     $('#library-path').textContent = state.library.root;
-    render();
+    render({ keepCount: Boolean(options.keepMenu), keepScroll });
     if (options.keepModal && state.pick) renderPlaylistPicks();
+    if (options.keepMenu && state.playlistMenu) {
+      renderPlaylistMenu();
+      positionPlaylistMenu();
+    }
   } catch (error) {
     $('#track-list').innerHTML = `<div class="empty-state"><strong>Не удалось открыть библиотеку</strong><span>${escapeHtml(error.message)}</span></div>`;
     $('#hero-subtitle').textContent = 'Выберите правильную папку с музыкой';
@@ -1186,6 +1209,196 @@ async function initVk() {
   bindVkEvents();
 }
 
+// ---- Плейлисты: быстрое добавление «как в ВК» --------------------------------
+
+// Один и тот же трек в разных папках — это копии с одинаковым исполнителем и
+// названием. По этой паре и понимаем, лежит ли трек уже в подборке.
+function trackIdentity(track) {
+  return searchKey(`${track.artist}\u0000${track.title}`);
+}
+
+function playlistMember(playlistName, track) {
+  if (!track) return null;
+  const identity = trackIdentity(track);
+  return (state.library?.tracks || []).find(
+    (item) => item.playlist === playlistName && trackIdentity(item) === identity,
+  ) || null;
+}
+
+// Маленькое меню у кнопки «＋»: список только своих подборок, как в ВК.
+// Клик по строке сразу добавляет или убирает трек, без отдельного окна.
+function openPlaylistMenu({ trackIds = [], anchor = null } = {}) {
+  const menu = $('#playlist-menu');
+  if (!menu) return;
+  const ids = trackIds.filter(Boolean);
+  const track = findTrack(ids[0]);
+  if (!track) return;
+  if (ids.length > 1) {
+    openPlaylistModal({ trackIds: ids });
+    return;
+  }
+  state.playlistMenu = { trackId: track.id, anchorRect: anchor ? { ...anchor.getBoundingClientRect().toJSON() } : null };
+  $('#playlist-menu-status').textContent = '';
+  $('#playlist-menu-status').className = 'menu-status';
+  $('#playlist-menu-new-row').hidden = true;
+  $('#playlist-menu-new-name').value = '';
+  renderPlaylistMenu();
+  menu.hidden = false;
+  positionPlaylistMenu();
+  // Клик по меню не должен закрывать его раньше времени.
+  setTimeout(() => {
+    document.addEventListener('pointerdown', onPlaylistMenuOutside, true);
+  }, 0);
+  document.addEventListener('keydown', onPlaylistMenuKey, true);
+}
+
+// Координаты кнопки запоминаем при открытии: список треков перерисовывается
+// после каждого добавления, и старая кнопка к этому моменту уже отсоединена
+// от страницы — её getBoundingClientRect вернул бы нули.
+function positionPlaylistMenu() {
+  const menu = $('#playlist-menu');
+  const rect = state.playlistMenu?.anchorRect;
+  if (!menu || !rect) return;
+  const width = 280;
+  const height = Math.min(menu.offsetHeight || 300, window.innerHeight - 16);
+  let left = rect.right - width;
+  if (left < 8) left = 8;
+  if (left + width > window.innerWidth - 8) left = window.innerWidth - width - 8;
+  let top = rect.bottom + 6;
+  // Если снизу не помещается — раскрываем вверх.
+  if (top + height > window.innerHeight - 8) top = Math.max(8, rect.top - height - 6);
+  menu.style.left = `${Math.round(left)}px`;
+  menu.style.top = `${Math.round(top)}px`;
+  menu.style.width = `${width}px`;
+}
+
+function closePlaylistMenu() {
+  const menu = $('#playlist-menu');
+  if (!menu || menu.hidden) return;
+  menu.hidden = true;
+  state.playlistMenu = null;
+  document.removeEventListener('pointerdown', onPlaylistMenuOutside, true);
+  document.removeEventListener('keydown', onPlaylistMenuKey, true);
+}
+
+function onPlaylistMenuOutside(event) {
+  const menu = $('#playlist-menu');
+  if (menu && !menu.contains(event.target)) closePlaylistMenu();
+}
+
+function onPlaylistMenuKey(event) {
+  if (event.key === 'Escape') { event.stopPropagation(); closePlaylistMenu(); }
+}
+
+function renderPlaylistMenu() {
+  const menu = $('#playlist-menu');
+  const list = $('#playlist-menu-list');
+  if (!menu || !list || !state.playlistMenu) return;
+  const track = findTrack(state.playlistMenu.trackId);
+  if (!track) return;
+  const editable = editablePlaylists();
+  if (!editable.length) {
+    list.innerHTML = '<div class="menu-empty">Своих плейлистов пока нет</div>';
+    return;
+  }
+  list.innerHTML = editable.map((playlist) => {
+    const member = playlistMember(playlist.name, track);
+    return `
+      <button class="menu-row ${member ? 'in' : ''}" data-menu-playlist="${escapeHtml(playlist.name)}" role="menuitemcheckbox" aria-checked="${member ? 'true' : 'false'}">
+        <span class="menu-check">${member ? '✓' : ''}</span>
+        <span class="menu-name">${escapeHtml(playlist.name)}</span>
+        <span class="menu-count">${playlist.count}</span>
+      </button>`;
+  }).join('');
+}
+
+async function togglePlaylistMembership(name) {
+  if (!state.playlistMenu) return;
+  const status = $('#playlist-menu-status');
+  const track = findTrack(state.playlistMenu.trackId);
+  if (!track) return;
+  const member = playlistMember(name, track);
+  status.className = 'menu-status';
+  status.textContent = member ? 'Убираю из плейлиста…' : 'Добавляю в плейлист…';
+  try {
+    const result = member
+      ? await window.musicAPI.removeFromPlaylist(name, member.filePath)
+      : await window.musicAPI.addToPlaylist(name, [track.filePath]);
+    if (result?.state !== 'ok') {
+      status.className = 'menu-status error';
+      status.textContent = result?.message || 'Не получилось.';
+      return;
+    }
+    await loadLibrary({ keepModal: true, keepMenu: true });
+    renderPlaylistMenu();
+    // Меню остаётся открытым: так можно отметить сразу несколько подборок.
+    status.className = 'menu-status ok';
+    status.textContent = member ? `Убрано из «${name}»` : `Добавлено в «${name}»`;
+    window.clearTimeout(state.playlistMenu?.timer);
+    if (state.playlistMenu) {
+      state.playlistMenu.timer = window.setTimeout(() => {
+        if (!state.playlistMenu) return;
+        status.textContent = '';
+        status.className = 'menu-status';
+      }, 1800);
+    }
+  } catch (error) {
+    status.className = 'menu-status error';
+    status.textContent = error.message;
+  }
+}
+
+function bindPlaylistMenuEvents() {
+  const menu = $('#playlist-menu');
+  if (!menu) return;
+  $('#playlist-menu-list')?.addEventListener('click', (event) => {
+    const row = event.target.closest('[data-menu-playlist]');
+    if (row) togglePlaylistMembership(row.dataset.menuPlaylist);
+  });
+  $('#playlist-menu-new')?.addEventListener('click', () => {
+    $('#playlist-menu-new-row').hidden = false;
+    const input = $('#playlist-menu-new-name');
+    input.value = '';
+    input.focus();
+  });
+  $('#playlist-menu-new-name')?.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') { event.preventDefault(); submitMenuNewPlaylist(); }
+  });
+  $('#playlist-menu-new-confirm')?.addEventListener('click', submitMenuNewPlaylist);
+  $('#playlist-menu-more')?.addEventListener('click', () => {
+    const ids = state.playlistMenu ? [state.playlistMenu.trackId] : [];
+    closePlaylistMenu();
+    openPlaylistModal({ trackIds: ids });
+  });
+  window.addEventListener('resize', () => {
+    if (state.playlistMenu) positionPlaylistMenu();
+  });
+}
+
+async function submitMenuNewPlaylist() {
+  const input = $('#playlist-menu-new-name');
+  const name = (input?.value || '').trim();
+  const status = $('#playlist-menu-status');
+  if (!name) { input?.focus(); return; }
+  const result = await window.musicAPI.createPlaylist(name);
+  if (result?.state !== 'ok') {
+    status.className = 'menu-status error';
+    status.textContent = result?.message || 'Не удалось создать плейлист.';
+    return;
+  }
+  $('#playlist-menu-new-row').hidden = true;
+  await loadLibrary({ keepModal: true, keepMenu: true });
+  // Новый плейлист сразу получает трек — как «Создать плейлист» в ВК.
+  if (state.playlistMenu) {
+    const track = findTrack(state.playlistMenu.trackId);
+    if (track) await window.musicAPI.addToPlaylist(result.name, [track.filePath]);
+    await loadLibrary({ keepModal: true, keepMenu: true });
+    renderPlaylistMenu();
+  }
+  status.className = 'menu-status ok';
+  status.textContent = `Плейлист «${result.name}» создан`;
+}
+
 // ---- Плейлисты: пополнение --------------------------------------------------
 
 function playlistInfo(name) {
@@ -1477,4 +1690,5 @@ initMini();
 bindTrackListEvents();
 bindInfiniteTracks();
 bindPlaylistEvents();
+bindPlaylistMenuEvents();
 window.musicAPI.getSettings().then(({ libraryPath }) => loadLibrary(libraryPath));

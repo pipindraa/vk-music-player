@@ -128,13 +128,19 @@ class VkLogin {
   }
 
   // Свежий токен из сессии. Результат кэшируется до истечения.
+  //
+  // Основной путь — обычный HTTP-запрос из main-процесса с куками сессии:
+  // скрытое окно ради одного fetch поднимает целый renderer, и при сбое DNS
+  // внутри окна (`ERR_NAME_NOT_RESOLVED`) токен не читался, хотя сессия живая.
+  // Окно остаётся запасным вариантом, если ВК перестанет принимать куки извне.
   async ensureToken({ force = false } = {}) {
     if (!force && this.token && Date.now() < this.expiresAt - REFRESH_BEFORE_MS) {
       return { ok: true, cached: true, token: this.token };
     }
     if (this.refreshing) return this.refreshing;
     this.refreshing = (async () => {
-      const result = await this.#readToken();
+      let result = await this.#readTokenFromCookies();
+      if (!result?.token) result = await this.#readToken();
       if (!result?.token) {
         this.token = null;
         this.expiresAt = 0;
@@ -152,6 +158,55 @@ class VkLogin {
       return { ok: true, token: this.token, total: probe.total, expiresAt: this.expiresAt };
     })().finally(() => { this.refreshing = null; });
     return this.refreshing;
+  }
+
+  // Куки сессии → заголовок Cookie. Отдаём только домены ВК: чужие куки
+  // (Яндекс, почта и т.п.) на login.vk.ru не нужны.
+  async #vkCookieHeader() {
+    const cookies = await this.session.cookies.get({});
+    return cookies
+      .filter((cookie) => /(^|\.)vk\.(ru|com)$/.test(cookie.domain) || /(^|\.)vk-portal\.net$/.test(cookie.domain))
+      .map((cookie) => `${cookie.name}=${cookie.value}`)
+      .join('; ');
+  }
+
+  async #readTokenFromCookies() {
+    let cookie = '';
+    try {
+      cookie = await this.#vkCookieHeader();
+    } catch (error) {
+      return { type: 'cookie-error', info: String(error?.message || error) };
+    }
+    if (!cookie) return { type: 'no-cookies' };
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15_000);
+    try {
+      const response = await fetch(TOKEN_URL, {
+        signal: controller.signal,
+        headers: {
+          cookie,
+          origin: 'https://vk.ru',
+          referer: 'https://vk.ru/',
+          'user-agent': UA,
+        },
+      });
+      if (!response.ok) return { type: 'http-error', info: `HTTP ${response.status}` };
+      const data = await response.json();
+      if (!data?.data?.access_token) {
+        return { type: data?.type || 'no-token', info: data?.error_info || null };
+      }
+      return {
+        type: data.type,
+        info: data.error_info || null,
+        token: data.data.access_token,
+        expires: data.data.expires || null,
+        userId: data.data.user_id || null,
+      };
+    } catch (error) {
+      return { type: 'fetch-error', info: String(error?.message || error) };
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   // Открывает окно входа ВК. Обещание резолвится, когда сессия станет живой

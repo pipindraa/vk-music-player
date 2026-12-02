@@ -236,6 +236,20 @@
     </div>
   </div>
 
+  <div class="playlist-menu" id="playlist-menu" hidden role="menu" aria-label="Добавить в плейлист">
+    <div class="menu-head">Добавить в плейлист</div>
+    <div class="menu-list" id="playlist-menu-list"></div>
+    <div class="menu-status" id="playlist-menu-status"></div>
+    <div class="menu-new" id="playlist-menu-new-row" hidden>
+      <input id="playlist-menu-new-name" type="text" maxlength="60" placeholder="Название плейлиста" autocomplete="off">
+      <button class="primary-button" id="playlist-menu-new-confirm">Создать</button>
+    </div>
+    <div class="menu-foot">
+      <button class="text-button" id="playlist-menu-new">＋ Новый плейлист</button>
+      <button class="text-button" id="playlist-menu-more">Выбрать несколько…</button>
+    </div>
+  </div>
+
   <script src="error-trap.js"></script>
   <script src="renderer.js"></script>
 </body>
