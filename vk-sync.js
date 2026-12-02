@@ -462,7 +462,7 @@ class VkSync {
     // Самопроверка: каждая запись ВК должна найтись на диске. Память о прошлых
     // прогонах могла устареть — файл переименовали или перенесли.
     if (VERIFY_FILES && downloadFiles) {
-      summary.unverified = await this.#verify(plan.records);
+      summary.unverified = await this.#verify(plan.records, state.files);
     }
 
     state.lastSyncAt = summary.lastSyncAt;
@@ -476,9 +476,14 @@ class VkSync {
     return summary;
   }
 
-  // Сверка «список ВК против диска» без доверия к state.files: смотрим только
-  // реально существующие имена. Возвращает записи, которых на диске нет.
-  async #verify(records) {
+  // Сверка «список ВК против диска»: смотрим только реально существующие имена.
+  // Возвращает записи, которых на диске нет.
+  //
+  // remembered — то же, что в plan(): имя, под которым эта запись уже лежит.
+  // Без него подмена файла (запись ВК называется иначе, чем файл на диске)
+  // считается пропажей, и синхронизация каждый раз обещает скачать её заново,
+  // хотя план её уже нашёл.
+  async #verify(records, remembered = {}) {
     const names = await this.listDirectory();
     const byName = new Set(names.map((name) => name.toLocaleLowerCase()));
     const byKey = new Set();
@@ -492,7 +497,9 @@ class VkSync {
       const artist = audio.artist || '';
       const title = audio.title || '';
       const expected = safeFileName(artist, title);
+      const saved = remembered[audioId(audio)];
       if (byName.has(expected.toLocaleLowerCase())) continue;
+      if (saved && byName.has(saved.toLocaleLowerCase())) continue;
       if (byKey.has(trackKey(artist, title))) continue;
       unverified.push({
         id: audioId(audio),
