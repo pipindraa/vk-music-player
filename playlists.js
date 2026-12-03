@@ -12,7 +12,10 @@ const PLAYLISTS_DIR = 'Плейлисты';
 const MY_MUSIC_DIR = 'Моя музыка';
 const SERVICE_DIR = 'Служебные';
 
-// Подборки, которые пользователь собрал сам.
+// Подборки, которые пользователь собрал сам. Это лишь список по умолчанию,
+// который переносится с компьютера автора: на чужой машине таких папок нет, и
+// пустые записи в меню «Куда» были бы мусором. Реально существующими их делает
+// PlaylistStore.load(): имя остаётся, только если папка подборки есть на диске.
 const DEFAULT_EDITABLE = ['в машину', 'вайб', 'старость', 'трунь трунь 1.1', 'eternal prime'];
 
 const AUDIO_EXTENSIONS = new Set(['.mp3', '.m4a', '.wav', '.ogg', '.flac', '.webm', '.aac']);
@@ -80,8 +83,24 @@ class PlaylistStore {
         editable = raw.editable.filter((name) => typeof name === 'string' && name.trim());
       }
     } catch { /* файла ещё нет — работаем со списком по умолчанию */ }
+    // Список по умолчанию описывает библиотеку автора. На чужом компьютере
+    // таких папок нет, и «в машину» на 0 треков только сбивала бы с толку:
+    // оставляем лишь подборки, которые реально существуют.
+    const existing = await this.#existingPlaylists(editable);
+    if (existing.length !== editable.length) editable = existing;
     this.cache = { editable };
     return this.cache;
+  }
+
+  async #existingPlaylists(names) {
+    const result = [];
+    for (const name of names) {
+      try {
+        const stat = await fs.stat(path.join(this.playlistsRoot, name));
+        if (stat.isDirectory()) result.push(name);
+      } catch { /* папки нет — подборки нет */ }
+    }
+    return result;
   }
 
   async save() {

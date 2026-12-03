@@ -155,6 +155,20 @@ test('scanner lists an empty new playlist so it can be filled', async () => {
   await fs.rm(root, { recursive: true, force: true });
 });
 
+// Список подборок по умолчанию — это библиотека автора. На чужом компьютере
+// таких папок нет: пустые «в машину» и «вайб» на 0 треков не должны появляться.
+test('default playlists are dropped when their folders do not exist', async () => {
+  const root = await makeLibrary();
+  const userData = await fs.mkdtemp(path.join(os.tmpdir(), 'vk-userdata-'));
+  const store = new PlaylistStore({ libraryRoot: root, userDataDir: userData });
+  const state = await store.state();
+  assert.deepEqual(state.editable, []);
+  await fs.mkdir(path.join(root, 'Плейлисты', 'в машину'), { recursive: true });
+  const second = new PlaylistStore({ libraryRoot: root, userDataDir: userData });
+  assert.deepEqual((await second.state()).editable, ['в машину']);
+  await cleanup(root, userData);
+});
+
 test('normalizes names and file collisions', () => {
   assert.equal(normalizeName('  мой / плейлист  '), 'мой плейлист');
   assert.throws(() => normalizeName('Служебные'), /служебная/);

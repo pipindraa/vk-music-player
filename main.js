@@ -348,17 +348,49 @@ ipcMain.handle('settings:get', async () => {
   };
 });
 
+// Пустая библиотека для папки, которой нет. Это обычное состояние на новом
+// компьютере: путь по умолчанию (D:\Media\Музыка) существует только у автора.
+// Без этого плеер при первом запуске показывал ENOENT вместо «выберите папку».
+function emptyLibrary(root, editable = []) {
+  return {
+    root,
+    folderMissing: true,
+    totalOccurrences: 0,
+    tracks: [],
+    uniqueTracks: [],
+    hasVkOrder: false,
+    playlists: editable.map((name) => ({
+      name,
+      count: 0,
+      collection: 'playlist',
+      editable: true,
+    })).sort((a, b) => a.name.localeCompare(b.name, 'ru')),
+  };
+}
+
+// Скан библиотеки с запасным путём: папки может ещё не быть. Ловим только
+// «нет каталога», остальные ошибки (права, битый диск) должны быть видны.
+async function scanLibrarySafe(libraryPath, editablePlaylists) {
+  try {
+    return await scanLibrary(libraryPath, {
+      // Порядок из синхронизации главнее дампа: он снят с живого ВК.
+      // Файл локальный, поэтому подключаем его всегда — без входа в ВК он тоже нужен.
+      orderPaths: [path.join(app.getPath('userData'), 'vk-order.json')],
+      editablePlaylists,
+    });
+  } catch (error) {
+    if (error?.code !== 'ENOENT' && error?.code !== 'ENOTDIR') throw error;
+    return emptyLibrary(libraryPath, editablePlaylists);
+  }
+}
+
 ipcMain.handle('library:scan', async (_event, requestedPath) => {
   const settings = await readSettings();
   const libraryPath = requestedPath || settings.libraryPath || DEFAULT_LIBRARY;
   const playlists = playlistsFor(libraryPath);
   const stored = await playlists.load();
-  const result = await scanLibrary(libraryPath, {
-    // Порядок из синхронизации главнее дампа: он снят с живого ВК.
-    // Файл локальный, поэтому подключаем его всегда — без входа в ВК он тоже нужен.
-    orderPaths: [path.join(app.getPath('userData'), 'vk-order.json')],
-    editablePlaylists: stored.editable,
-  });
+  // Путь запомнили, но папки ещё нет: это не ошибка, а первый запуск.
+  const result = await scanLibrarySafe(libraryPath, stored.editable);
   await saveSettings({ ...settings, libraryPath });
   if (vkSync) vkSync.libraryRoot = libraryPath;
   libraryScanCache = { at: Date.now(), path: libraryPath, library: result };
@@ -514,10 +546,7 @@ async function scannedLibrary() {
     && Date.now() - libraryScanCache.at < 120_000;
   if (fresh) return libraryScanCache.library;
   const stored = await playlistsFor(libraryPath).load();
-  const library = await scanLibrary(libraryPath, {
-    orderPaths: [path.join(app.getPath('userData'), 'vk-order.json')],
-    editablePlaylists: stored.editable,
-  });
+  const library = await scanLibrarySafe(libraryPath, stored.editable);
   libraryScanCache = { at: Date.now(), path: libraryPath, library };
   return library;
 }

@@ -139,13 +139,18 @@ function updateHeader(tracks) {
   $('#list-meta').textContent = `${tracks.length} ${tracks.length === 1 ? 'композиция' : tracks.length < 5 ? 'композиции' : 'композиций'}`;
   $('#hero-title').textContent = title;
   const actions = document.querySelector('.page-actions');
-  if (actions) actions.hidden = home || state.view === 'artists';
+  if (actions) actions.hidden = home || state.view === 'artists' || Boolean(state.library?.folderMissing);
   if (home && state.library) {
     const playlists = realPlaylists().length;
     const artists = artistSummary().length;
     $('#hero-subtitle').textContent = `${playlists} ${playlists === 1 ? 'подборка' : playlists < 5 ? 'подборки' : 'подборок'} · ${artists} ${artists % 10 === 1 && artists % 100 !== 11 ? 'музыкант' : 'музыкантов'}`;
     if (eyebrow) eyebrow.textContent = 'ВАША БИБЛИОТЕКА';
     // Сортировка относится к списку треков, на главной его нет.
+    return;
+  }
+  if (state.library?.folderMissing) {
+    $('#hero-subtitle').textContent = 'Папка с музыкой ещё не выбрана';
+    if (eyebrow) eyebrow.textContent = 'ПЕРВЫЙ ЗАПУСК';
     return;
   }
   if (state.view === 'artists' && state.library) {
@@ -853,7 +858,17 @@ async function loadLibrary(libraryPath, options = {}) {
   try {
     state.library = await window.musicAPI.scanLibrary(libraryPath);
     $('#library-path').textContent = state.library.root;
+    if (state.library.folderMissing) {
+      // На главной пустые полки ничего не объясняют, а кнопка выбора папки
+      // спрятана внизу слева. Первый запуск открываем на «Моей музыке», где
+      // стоит подсказка с кнопкой.
+      state.view = 'myMusic';
+    }
     render({ keepCount: Boolean(options.keepMenu), keepScroll });
+    if (state.library.folderMissing) {
+      showMissingFolder();
+      return;
+    }
     if (options.keepModal && state.pick) renderPlaylistPicks();
     if (options.keepMenu && state.playlistMenu) {
       renderPlaylistMenu();
@@ -863,6 +878,23 @@ async function loadLibrary(libraryPath, options = {}) {
     $('#track-list').innerHTML = `<div class="empty-state"><strong>Не удалось открыть библиотеку</strong><span>${escapeHtml(error.message)}</span></div>`;
     $('#hero-subtitle').textContent = 'Выберите правильную папку с музыкой';
   }
+}
+
+// Папки с музыкой ещё нет (новый компьютер): это не сбой, а первый шаг.
+// Ошибку чтения каталога показывать бессмысленно, нужен путь к своей папке.
+function showMissingFolder() {
+  const root = state.library?.root || '';
+  $('#track-list').innerHTML = `<div class="empty-state">
+      <strong>Выберите папку с музыкой</strong>
+      <span>Плееру нужна папка на этом компьютере — он ничего не скачивает сам.</span>
+      <button class="primary-button" id="pick-folder-inline">Выбрать папку</button>
+      ${root ? `<span class="empty-path">Сейчас указана: ${escapeHtml(root)}</span>` : ''}
+    </div>`;
+  $('#hero-subtitle').textContent = 'Папка с музыкой ещё не выбрана';
+  $('#pick-folder-inline')?.addEventListener('click', async () => {
+    const folder = await window.musicAPI.chooseFolder();
+    if (folder) loadLibrary(folder);
+  });
 }
 
 document.querySelectorAll('[data-view]').forEach((button) => button.addEventListener('click', () => {
