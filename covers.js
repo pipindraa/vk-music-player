@@ -12,7 +12,9 @@ const UA = 'MoyaMuzyka/1.0 (local music player)';
 
 // Версия алгоритма поиска. Если матчер изменился, старые промахи перестают
 // быть приговором: кэш промахов сбрасывается один раз, и треки ищутся заново.
-const MATCH_VERSION = 2;
+// 3 — сетевые сбои больше не пишутся в промахи; промахи версии 2 могли быть
+// ложными (429/таймаут Deezer), поэтому их надо перепроверить.
+const MATCH_VERSION = 3;
 
 function normalize(value) {
   return String(value || '')
@@ -88,6 +90,31 @@ function artistExact(a, b) {
   let shared = 0;
   for (const token of ta) if (tb.has(token)) shared += 1;
   return shared / Math.min(ta.size, tb.size) >= 0.8;
+}
+
+// Совпадение имени для фото исполнителя: «Тимати» в Deezer — Timati, «Макс
+// Барских» — MAX BARSKIH, «Mr.credo» — Mr.Credo, «GAYAZOV$ BROTHER$» —
+// GAYAZOV BROTHER. Сравниваем после транслита и снятия пунктуации, с двумя
+// поправками: «$» в псевдонимах — украшение, а не буква «s», и «кс» на письме
+// латиницей бывает и «ks», и «x» (Макс → MAX).
+// Опечатки здесь не допускаем: «sada» и «Dada», «Carlos Dreams» и
+// «Carla's Dreams» — разные артисты, и чужое лицо хуже пустой плитки.
+function artistFold(value) {
+  return String(value || '')
+    .toLowerCase()
+    .replace(/ё/g, 'е')
+    .replace(/[^\p{L}\p{N}]+/gu, '')
+    .split('')
+    .map((char) => (TRANSLIT[char] !== undefined ? TRANSLIT[char] : char))
+    .join('')
+    .replace(/ks/g, 'x');
+}
+
+function artistNameMatch(a, b) {
+  if (artistExact(a, b)) return true;
+  const fa = artistFold(a);
+  const fb = artistFold(b);
+  return Boolean(fa) && fa === fb;
 }
 
 function foldedOverlap(a, b) {
@@ -215,36 +242,107 @@ function matchKind(queryArtist, queryTitle, hit) {
   return null;
 }
 
-async function fetchJson(url) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+// Сетевой сбой — это не «обложки нет». Если ответ не пришёл (таймаут, 429, 5xx),
+// трек нельзя записывать в промахи: через минуту каталог ответит нормально.
+// Иначе один неудачный прогон навсегда лишает трек картинки.
+class FetchError extends Error {}
+
+const RETRY_DELAYS = [1200, 4000];
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+// net — способ выйти в сеть: { fetch, delays, limit }. Тесты подставляют свой
+// fetch и нулевые задержки, чтобы проверять поведение без ожидания и без интернета.
+function netOf(options) {
+  const net = options || {};
+  const fetchImpl = net.fetch || globalThis.fetch;
+  const delays = Array.isArray(net.delays) ? net.delays : RETRY_DELAYS;
+  return { fetch: fetchImpl, delays, limit: net.limit || null, blocked: net.blocked || null };
+}
+
+function hostOf(url) {
   try {
-    const response = await fetch(url, {
-      signal: controller.signal,
-      headers: { 'user-agent': UA, accept: 'application/json' },
-    });
-    if (!response.ok) return null;
-    return await response.json();
+    return new URL(url).host;
   } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
+    return '';
   }
 }
 
-async function fetchImage(url) {
+// Общий ограничитель частоты. Deezer разрешает порядка 50 запросов за 5 секунд
+// и на превышение отвечает пачкой 429, а не по одному. Без очереди бэкфилл
+// половину треков проваливает по «сети», хотя каталог их знает.
+function throttle(net) {
+  const limit = net.limit;
+  if (!limit || !(limit.minInterval > 0)) return Promise.resolve();
+  const now = Date.now();
+  const start = Math.max(now, limit.next || 0);
+  limit.next = start + limit.minInterval;
+  const wait = start - now;
+  return wait > 0 ? sleep(wait) : Promise.resolve();
+}
+
+async function fetchJson(url, options) {
+  const net = netOf(options);
+  const { fetch: fetchImpl, delays } = net;
+  const host = hostOf(url);
+  // IP заблокирован (iTunes отвечает 403 на всё): не тратим на него запросы
+  // до конца прогона, но и за «песни нет» такой отказ не считаем.
+  if (host && net.blocked?.has(host)) throw new FetchError(`blocked ${host}`);
+  let lastError = null;
+  for (let attempt = 0; attempt <= delays.length; attempt += 1) {
+    await throttle(net);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+    try {
+      const response = await fetchImpl(url, {
+        signal: controller.signal,
+        headers: { 'user-agent': UA, accept: 'application/json' },
+      });
+      if (response.status === 401 || response.status === 403) {
+        net.blocked?.add(host);
+        throw new FetchError(`HTTP ${response.status}`);
+      }
+      // Лимит Deezer отдаёт 429, каталог — 5xx. Это временное, не «не найдено».
+      if (response.status === 429 || response.status >= 500) {
+        lastError = new FetchError(`HTTP ${response.status}`);
+      } else if (!response.ok) {
+        // 400/404 — запрос кривой, повторять бессмысленно, но это и не сеть.
+        return null;
+      } else {
+        const data = await response.json();
+        // Deezer умеет отдавать 200 с телом {"error": {...}} при квоте.
+        if (data && typeof data === 'object' && !Array.isArray(data) && data.error) {
+          lastError = new FetchError(`api error ${data.error.code || ''}`);
+        } else {
+          return data;
+        }
+      }
+    } catch (error) {
+      lastError = new FetchError(error?.name === 'AbortError' ? 'timeout' : String(error?.message || error));
+    } finally {
+      clearTimeout(timer);
+    }
+    if (attempt < delays.length) await sleep(delays[attempt]);
+  }
+  throw lastError || new FetchError('request failed');
+}
+
+async function fetchImage(url, options) {
+  const { fetch: fetchImpl } = netOf(options);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS * 2);
   try {
-    const response = await fetch(url, { signal: controller.signal, headers: { 'user-agent': UA } });
-    if (!response.ok) return null;
+    const response = await fetchImpl(url, { signal: controller.signal, headers: { 'user-agent': UA } });
+    if (!response.ok) throw new FetchError(`image HTTP ${response.status}`);
     const type = response.headers.get('content-type') || '';
     if (!/^image\//.test(type)) return null;
     const buffer = Buffer.from(await response.arrayBuffer());
     if (buffer.length < 2000) return null;
     return buffer;
-  } catch {
-    return null;
+  } catch (error) {
+    throw error instanceof FetchError ? error : new FetchError(String(error?.message || error));
   } finally {
     clearTimeout(timer);
   }
@@ -270,12 +368,12 @@ function queryVariants(artist, title) {
   return [...new Set(variants.filter(Boolean))];
 }
 
-async function searchItunes(query) {
+async function searchItunes(query, options) {
   // Русскоязычные названия лучше ищутся в российском каталоге: глобальный
   // отвечает пусто на «Чика», хотя песня там есть.
   const country = hasCyrillic(query) ? '&country=RU' : '';
   const url = `https://itunes.apple.com/search?term=${encodeURIComponent(query)}&entity=song&limit=10${country}`;
-  const data = await fetchJson(url);
+  const data = await fetchJson(url, options);
   if (!data?.results) return [];
   return data.results.map((item) => ({
     source: 'itunes',
@@ -286,9 +384,9 @@ async function searchItunes(query) {
   }));
 }
 
-async function searchDeezer(query) {
+async function searchDeezer(query, options) {
   const url = `https://api.deezer.com/search?q=${encodeURIComponent(query)}&limit=10`;
-  const data = await fetchJson(url);
+  const data = await fetchJson(url, options);
   if (!data?.data) return [];
   return data.data.map((item) => ({
     source: 'deezer',
@@ -301,11 +399,11 @@ async function searchDeezer(query) {
 
 // Обложка альбома, а не конкретного трека: у «Morgenshtern — Cadillac» трек
 // в Deezer не находится, а альбом с тем же названием — находится.
-async function searchDeezerAlbum(artist, title) {
+async function searchDeezerAlbum(artist, title, options) {
   const base = baseTitle(title);
   if (!base) return [];
   const url = `https://api.deezer.com/search/album?q=${encodeURIComponent(`${cleanArtist(artist)} ${base}`)}&limit=10`;
-  const data = await fetchJson(url);
+  const data = await fetchJson(url, options);
   const albums = data?.data || [];
   if (!albums.length) return [];
   return albums
@@ -325,12 +423,12 @@ async function searchDeezerAlbum(artist, title) {
 // Фотография исполнителя — резерв на случай, когда о песне в каталогах нет
 // ничего: лицо артиста в плитке лучше пустого квадрата. Используется только
 // для узнаваемых исполнителей (у малоизвестных вместо «лица» мусор).
-async function searchDeezerArtist(artist) {
+async function searchDeezerArtist(artist, options) {
   const url = `https://api.deezer.com/search/artist?q=${encodeURIComponent(cleanArtist(artist))}&limit=5`;
-  const data = await fetchJson(url);
+  const data = await fetchJson(url, options);
   const list = (data?.data || []).filter((item) => item.picture_xl
     && (item.nb_fan || 0) >= 1000
-    && artistExact(item.name, artist));
+    && artistNameMatch(item.name, artist));
   if (!list.length) return [];
   list.sort((a, b) => (b.nb_fan || 0) - (a.nb_fan || 0));
   return list.map((item) => ({
@@ -365,8 +463,10 @@ function rank(queryArtist, queryTitle, hits) {
 }
 
 class CoverCache {
-  constructor(directory) {
+  constructor(directory, options = {}) {
     this.directory = directory;
+    // Сеть и задержки повторов можно подменить в тестах (см. netOf).
+    this.net = options.net || {};
     this.indexPath = path.join(directory, 'index.json');
     // Промахи храним рядом с индексом, чтобы они переживали перезапуск.
     // Иначе редкие треки без обложки каждый запуск заново тратят лимит поиска,
@@ -518,16 +618,39 @@ class CoverCache {
     if ((await this.loadMisses()).has(key)) return null;
     if (this.inflight.has(key)) return this.inflight.get(key);
 
-    const task = this.lookup(artist, title, key).finally(() => this.inflight.delete(key));
+    const task = this.lookup(artist, title, key)
+      // Сеть не ответила — это не «обложки нет». Пробрасываем причину, но
+      // промах не записываем: следующий запуск попробует снова.
+      .catch((error) => {
+        if (error instanceof FetchError) return null;
+        throw error;
+      })
+      .finally(() => this.inflight.delete(key));
     this.inflight.set(key, task);
     return task;
   }
 
   async lookup(artist, title, key) {
+    const net = this.net;
     const queries = queryVariants(artist, title);
+    // Один каталог может отказать (iTunes периодически отвечает 403 на весь IP),
+    // и это не должно отменять ответ другого. Но промах пишем, только если
+    // хотя бы один каталог реально ответил на запросы: иначе «не нашли» не доказано.
+    let deezerAnswered = false;
+    const soft = (task, onOk) => task.then((value) => {
+      if (onOk) onOk();
+      return value;
+    }).catch((error) => {
+      if (error instanceof FetchError) return [];
+      throw error;
+    });
+
     let hit = null;
     for (const query of queries) {
-      const [itunes, deezer] = await Promise.all([searchItunes(query), searchDeezer(query)]);
+      const [itunes, deezer] = await Promise.all([
+        soft(searchItunes(query, net)),
+        soft(searchDeezer(query, net), () => { deezerAnswered = true; }),
+      ]);
       hit = rank(artist, title, [...itunes, ...deezer]);
       if (hit) break;
     }
@@ -535,7 +658,7 @@ class CoverCache {
     // Второй заход: обложка альбома. Она бывает там, где трек не находится, —
     // например, у песен, которые в каталоге есть только в составе пластинки.
     if (!hit) {
-      const albums = await searchDeezerAlbum(artist, title);
+      const albums = await soft(searchDeezerAlbum(artist, title, net), () => { deezerAnswered = true; });
       if (albums.length) hit = albums[0];
     }
 
@@ -545,9 +668,20 @@ class CoverCache {
       const fallback = await this.artistFallback(artist, title, key);
       if (fallback) return fallback;
       // Последний шанс — фото исполнителя (только для известных артистов).
-      const photos = await searchDeezerArtist(artist);
+      // Если поиск артиста не ответил, сюда прилетит FetchError — промах не пишем.
+      const photos = await soft(searchDeezerArtist(artist, net));
       if (photos.length) {
-        const picture = await fetchImage(photos[0].art);
+        // Фото у артиста одно: если оно уже скачано для другого его трека,
+        // второй раз не качаем — и лицо в плитках будет одинаковым.
+        const known = this.#findPhoto(await this.load(), artist);
+        if (known) {
+          const knownIndex = await this.load();
+          knownIndex[key] = { ...known, source: 'artist-photo' };
+          this.misses?.delete(key);
+          await this.persist();
+          return { file: path.join(this.directory, known.file), artist: known.artist, album: '', cached: false };
+        }
+        const picture = await fetchImage(photos[0].art, net);
         if (picture) {
           await fs.mkdir(this.directory, { recursive: true });
           const photoFile = `${key}.jpg`;
@@ -566,15 +700,18 @@ class CoverCache {
           return { file: photoTarget, artist: photos[0].artist, album: '', cached: false };
         }
       }
+      // Если Deezer не ответил ни на один запрос, «ничего не найдено» не
+      // доказано: промах не пишем, трек попробуют в следующий раз.
+      if (!deezerAnswered) return null;
       await this.markMiss(key);
       return null;
     }
 
-    const buffer = await fetchImage(hit.art);
+    const buffer = await fetchImage(hit.art, net);
     if (!buffer) {
       const fallback = await this.artistFallback(artist, title, key);
       if (fallback) return fallback;
-      await this.markMiss(key);
+      if (deezerAnswered) await this.markMiss(key);
       return null;
     }
 
@@ -638,7 +775,13 @@ class CoverCache {
     if (!best) return null;
     // Чужое название у того же исполнителя — только если эта картинка ещё не
     // разошлась по десятку треков: иначе список превращается в повторяющийся узор.
-    if (!bestRelated && this.#reuseCount(index, best.file) >= 3) return null;
+    // Исключение — фото исполнителя: это буквально его лицо, и на всех его
+    // треках оно уместно. Держим лишь разумный предел, чтобы безымянный артист
+    // не размножился по всей библиотеке.
+    if (!bestRelated) {
+      const limit = best.source === 'artist-photo' ? 12 : 3;
+      if (this.#reuseCount(index, best.file) >= limit) return null;
+    }
 
     const target = path.join(this.directory, best.file);
     try {
@@ -665,17 +808,40 @@ class CoverCache {
     if (this.artistBuckets && this.artistBucketsSize === size) return this.artistBuckets;
     const buckets = new Map();
     const reuse = new Map();
+    const photos = new Map();
     for (const entry of Object.values(index)) {
       const name = normalize(entry?.artist);
       if (!name || !entry?.file) continue;
       if (!buckets.has(name)) buckets.set(name, []);
       buckets.get(name).push(entry);
-      if (entry.source === 'artist') reuse.set(entry.file, (reuse.get(entry.file) || 0) + 1);
+      // Считаем, на сколько треков уже разошлась картинка. Исходная запись
+      // (deezer/itunes/vk) не в счёт: важно, сколько копий сделал фолбэк.
+      if (entry.source === 'artist' || entry.source === 'artist-photo') {
+        reuse.set(entry.file, (reuse.get(entry.file) || 0) + 1);
+      }
+      if (entry.source === 'artist-photo' && !photos.has(name)) photos.set(name, entry);
     }
     this.artistBuckets = buckets;
     this.artistBucketsSize = size;
     this.artistReuse = reuse;
+    this.artistPhotos = photos;
     return buckets;
+  }
+
+  // Уже скачанное фото этого исполнителя (или пусто).
+  #findPhoto(index, artist) {
+    this.#artistBuckets(index);
+    const name = normalize(cleanArtist(artist));
+    const found = this.artistPhotos?.get(name);
+    if (!found) return null;
+    const file = path.join(this.directory, found.file);
+    try {
+      // Проверка синхронная только по индексу: файл мог исчезнуть, тогда
+      // вернём null и скачаем заново.
+      return require('node:fs').existsSync(file) ? found : null;
+    } catch {
+      return null;
+    }
   }
 
   #reuseCount(index, file) {
@@ -689,6 +855,7 @@ module.exports = {
   MATCH_VERSION,
   artistAcceptable,
   artistExact,
+  artistNameMatch,
   artistRelated,
   baseTitle,
   baseTitleFolded,

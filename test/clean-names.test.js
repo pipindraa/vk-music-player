@@ -65,11 +65,20 @@ test('feat. не оставляет точку в имени следующег�
   assert.deepEqual(splitArtists('A feat. FEDUK'), ['A', 'FEDUK']);
   assert.deepEqual(splitArtists('Miyagi feat. Andy Panda'), ['Miyagi', 'Andy Panda']);
   assert.deepEqual(splitArtists('Sean Paul feat Dua Lipa'), ['Sean Paul', 'Dua Lipa']);
-  assert.deepEqual(splitArtists('X ft. Y'), ['Y']);
+  assert.deepEqual(splitArtists('X ft. Y'), ['X', 'Y']);
 
   const map = buildArtistMap(['A feat. FEDUK', 'FEDUK', 'Benjamingotbenz']);
   const dotted = [...map.values()].filter((form) => form.startsWith('.'));
   assert.deepEqual(dotted, []);
   assert.equal(canonicalArtist('FEDUK', map), 'FEDUK');
   assert.equal(canonicalArtist('A feat. FEDUK', map), 'A feat. FEDUK');
+});
+
+// «x» — разделитель только отдельным словом. \b считает границей точку, поэтому
+// \bx\b резал «x.x» на «» и «.x», и от исполнителя оставалась точка.
+test('икс внутри имени не считается разделителем', () => {
+  assert.deepEqual(splitArtists('x.x'), ['x.x']);
+  assert.deepEqual(splitArtists('$uicideboy$ x GERM'), ['$uicideboy$', 'GERM']);
+  assert.deepEqual(splitArtists('Три дня дождя х Молчат Дома'), ['Три дня дождя', 'Молчат Дома']);
+  assert.deepEqual(splitArtists('Nirvana x'), ['Nirvana x']);
 });
