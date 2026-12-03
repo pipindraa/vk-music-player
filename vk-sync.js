@@ -326,6 +326,9 @@ class VkSync {
   // Сопоставляет записи ВК с файлами на диске: ключ трека и имя файла.
   // directory по умолчанию — «Моя музыка»; для подборки передаётся её папка.
   async plan(token, options = {}) {
+    // Без корня библиотеки targetDir был бы относительным путём: план читал бы
+    // файлы из рабочего каталога приложения и врал про «уже скачано».
+    if (!this.libraryRoot) throw new VkError(0, 'Сначала выберите папку с музыкой.', 'plan');
     const state = await this.loadState();
     const directory = options.directory || this.targetDir;
     const remembered = options.remembered || state.files;

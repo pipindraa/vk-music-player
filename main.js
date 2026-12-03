@@ -12,7 +12,10 @@ const { CoverCache } = require('./covers');
 const { LoudnessStore } = require('./loudness-store');
 const { PlaylistStore, PlaylistError } = require('./playlists');
 
-const DEFAULT_LIBRARY = 'D:\\Media\\Музыка';
+// Путь по умолчанию пуст: библиотека появляется, только когда человек сам
+// выбрал папку. Раньше здесь стоял путь компьютера автора — на чужой машине
+// плеер при первом запуске показывал несуществующую папку.
+const DEFAULT_LIBRARY = '';
 // Репозиторий приватный: без токена GitHub отвечает 404, поэтому обновления
 // проверяются через PrivateGitHubProvider с токеном, который пользователь
 // один раз вставляет в приложении. Токен нужен только на чтение релизов.
@@ -201,6 +204,12 @@ function createSync(libraryRoot) {
 
 async function runVkSync(options = {}) {
   if (syncJob) return syncJob;
+  const settings = await readSettings();
+  // Скачивать некуда: папка ещё не выбрана. Это не ошибка ВК, и подсказка
+  // должна вести к выбору папки, а не к повторному входу.
+  if (!normalizeLibraryRoot(settings.libraryPath)) {
+    return { state: 'no-folder', message: 'Сначала выберите папку с музыкой.' };
+  }
   const resolved = await resolveVkToken();
   let token = resolved.token;
   // Аккаунт заблокирован: не «нет входа», а «ВК закрыл доступ к музыке».
@@ -212,7 +221,6 @@ async function runVkSync(options = {}) {
     };
   }
   if (!token) return { state: 'no-token' };
-  const settings = await readSettings();
   const sync = createSync(settings.libraryPath);
   // Подборки запрашиваются по owner_id: без него ВК отдаст только «Мою музыку».
   const ownerId = resolved.userId || null;
@@ -371,6 +379,9 @@ function emptyLibrary(root, editable = []) {
 // Скан библиотеки с запасным путём: папки может ещё не быть. Ловим только
 // «нет каталога», остальные ошибки (права, битый диск) должны быть видны.
 async function scanLibrarySafe(libraryPath, editablePlaylists) {
+  // Пустой путь — папка ещё не выбрана. path.resolve('') дал бы рабочий каталог
+  // процесса, и плеер показал бы файлы из папки установки.
+  if (!libraryPath) return emptyLibrary('', editablePlaylists);
   try {
     return await scanLibrary(libraryPath, {
       // Порядок из синхронизации главнее дампа: он снят с живого ВК.
@@ -438,9 +449,14 @@ ipcMain.handle('vk:logout', async () => {
 ipcMain.handle('vk:token-set', async (_event, token) => {
   const saved = await saveVkToken(token);
   if (!saved) return { state: 'cleared' };
+  const settings = await readSettings();
+  // Папка ещё не выбрана: проверять токен на плане нельзя, а стирать из-за
+  // этого рабочий токен — тем более. Сохраняем и проверим при синхронизации.
+  if (!normalizeLibraryRoot(settings.libraryPath)) {
+    return { state: 'ok', hasToken: true, tokenHint: maskToken(saved), needFolder: true };
+  }
   // Сразу проверяем токен на живом запросе, чтобы не хранить мусор.
   try {
-    const settings = await readSettings();
     const sync = createSync(settings.libraryPath);
     const plan = await sync.plan(saved);
     return {
@@ -468,9 +484,11 @@ ipcMain.handle('vk:sync-preview', async () => {
   if (!token) return { state: 'no-token' };
   try {
     const settings = await readSettings();
+    if (!normalizeLibraryRoot(settings.libraryPath)) {
+      return { state: 'no-folder', message: 'Сначала выберите папку с музыкой.' };
+    }
     const sync = createSync(settings.libraryPath);
-    const plan = await sync.plan(token);
-    return {
+    const plan = await sync.plan(token);    return {
       state: 'ok',
       total: plan.records.length,
       present: plan.present.length,

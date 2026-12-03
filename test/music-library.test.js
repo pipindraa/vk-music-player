@@ -43,6 +43,25 @@ test('scans structured VK folders and ignores service files', async () => {
   await fs.rm(root, { recursive: true, force: true });
 });
 
+// Обычная папка с песнями — самый частый случай на чужом компьютере: никаких
+// «Моя музыка»/«Плейлисты» внутри нет, просто куча mp3. Всё это должно попасть
+// именно в «Мою музыку», а не в безымянную подборку с именем папки.
+test('a plain folder of songs becomes my music', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'vk-player-'));
+  await fs.mkdir(path.join(root, 'Альбом'), { recursive: true });
+  await fs.writeFile(path.join(root, 'artist - song.mp3'), 'audio');
+  await fs.writeFile(path.join(root, 'Альбом', 'other - track.mp3'), 'audio');
+
+  const library = await scanLibrary(root);
+  assert.equal(library.tracks.length, 2);
+  assert.equal(library.tracks.every((track) => track.collection === 'myMusic'), true);
+  assert.equal(library.tracks.every((track) => track.playlist === 'Моя музыка'), true);
+  // Отдельных подборок в меню быть не должно: это одна библиотека.
+  assert.deepEqual(library.playlists.map((item) => item.name), ['Моя музыка']);
+
+  await fs.rm(root, { recursive: true, force: true });
+});
+
 // Один и тот же трек лежит и в «Моей музыке», и в плейлисте. Дубликат должен
 // схлопнуться в uniqueTracks, но не должен переезжать между разделами: раньше
 // дедупликация меняла исходную запись, и трек пропадал из своего плейлиста.

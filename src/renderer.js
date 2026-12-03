@@ -119,6 +119,17 @@ function pluralTracks(count) {
   return 'треков';
 }
 
+// 1 подборка, 2 подборки, 5 подборок. Общий помощник, чтобы «0 подборки»
+// не появлялось на пустой библиотеке.
+function pluralBy(count, one, few, many) {
+  const mod100 = count % 100;
+  const mod10 = count % 10;
+  if (mod100 >= 11 && mod100 <= 14) return many;
+  if (mod10 === 1) return one;
+  if (mod10 >= 2 && mod10 <= 4) return few;
+  return many;
+}
+
 function sectionTitle() {
   if (state.playlist) return state.playlist;
   if (state.artist) return state.artist;
@@ -136,14 +147,17 @@ function updateHeader(tracks) {
   const home = isHome();
   $('#current-section').textContent = title;
   $('#list-title').textContent = title;
-  $('#list-meta').textContent = `${tracks.length} ${tracks.length === 1 ? 'композиция' : tracks.length < 5 ? 'композиции' : 'композиций'}`;
+  $('#list-meta').textContent = `${tracks.length} ${pluralBy(tracks.length, 'композиция', 'композиции', 'композиций')}`;
   $('#hero-title').textContent = title;
   const actions = document.querySelector('.page-actions');
   if (actions) actions.hidden = home || state.view === 'artists' || Boolean(state.library?.folderMissing);
   if (home && state.library) {
     const playlists = realPlaylists().length;
     const artists = artistSummary().length;
-    $('#hero-subtitle').textContent = `${playlists} ${playlists === 1 ? 'подборка' : playlists < 5 ? 'подборки' : 'подборок'} · ${artists} ${artists % 10 === 1 && artists % 100 !== 11 ? 'музыкант' : 'музыкантов'}`;
+    const total = state.library.tracks?.length || 0;
+    $('#hero-subtitle').textContent = total
+      ? `${playlists} ${pluralBy(playlists, 'подборка', 'подборки', 'подборок')} · ${artists} ${pluralBy(artists, 'музыкант', 'музыканта', 'музыкантов')}`
+      : 'В выбранной папке пока нет музыки';
     if (eyebrow) eyebrow.textContent = 'ВАША БИБЛИОТЕКА';
     // Сортировка относится к списку треков, на главной его нет.
     return;
@@ -155,7 +169,7 @@ function updateHeader(tracks) {
   }
   if (state.view === 'artists' && state.library) {
     const artists = artistSummary().length;
-    $('#hero-subtitle').textContent = `${artists} ${artists % 10 === 1 && artists % 100 !== 11 ? 'музыкант' : 'музыкантов'} в вашей коллекции`;
+    $('#hero-subtitle').textContent = `${artists} ${pluralBy(artists, 'музыкант', 'музыканта', 'музыкантов')} в вашей коллекции`;
     if (eyebrow) eyebrow.textContent = 'ВАША БИБЛИОТЕКА';
     return;
   }
@@ -172,7 +186,7 @@ function updateHeader(tracks) {
           : state.view === 'favorites'
             ? 'любимые'
             : state.view === 'myMusic'
-              ? 'ваша коллекция ВК'
+              ? 'ваша коллекция'
               : 'вся библиотека';
     $('#hero-subtitle').textContent = state.search
       ? `${total} ${pluralTracks(total)} по запросу «${state.search.trim()}»`
@@ -427,6 +441,9 @@ function renderTracks(options = {}) {
   if (section) section.hidden = !listVisible;
   const tracks = visibleTracks();
   updateHeader(tracks);
+  // Первый запуск: сортировка и список треков бессмысленны без папки. Прячем
+  // панель целиком, чтобы экран не выглядел как «пустая библиотека».
+  if (toolbar) toolbar.hidden = !listVisible || Boolean(state.library?.folderMissing);
   if (!listVisible) {
     state.rendered = [];
     state.renderedCount = 0;
@@ -435,7 +452,18 @@ function renderTracks(options = {}) {
   }
   const list = $('#track-list');
   if (!tracks.length) {
-    list.innerHTML = `<div class="empty-state"><strong>Здесь пока пусто</strong><span>${state.search ? 'Попробуйте изменить запрос' : 'Выберите раздел слева'}</span></div>`;
+    // Пустая папка — не пустая полка: человек уже выбрал папку, но треков в ней
+    // нет. Без отдельного текста он будет думать, что плеер не работает.
+    const emptyFolder = state.library && !state.library.folderMissing && !state.search;
+    list.innerHTML = emptyFolder
+      ? '<div class="empty-state"><strong>В этой папке нет музыки</strong><span>Плеер ищет mp3, flac, m4a, wav, ogg и aac. Выберите другую папку, если песни лежат в другом месте.</span><button class="secondary-button" id="pick-folder-empty">Выбрать другую папку</button></div>'
+      : `<div class="empty-state"><strong>Здесь пока пусто</strong><span>${state.search ? 'Попробуйте изменить запрос' : 'Выберите раздел слева'}</span></div>`;
+    if (emptyFolder) {
+      $('#pick-folder-empty')?.addEventListener('click', async () => {
+        const folder = await window.musicAPI.chooseFolder();
+        if (folder) loadLibrary(folder);
+      });
+    }
     state.rendered = [];
     return;
   }
@@ -857,7 +885,7 @@ async function loadLibrary(libraryPath, options = {}) {
   const keepScroll = options.keepMenu && scroller ? scroller.scrollTop : 0;
   try {
     state.library = await window.musicAPI.scanLibrary(libraryPath);
-    $('#library-path').textContent = state.library.root;
+    $('#library-path').textContent = state.library.root || 'Папка не выбрана';
     if (state.library.folderMissing) {
       // На главной пустые полки ничего не объясняют, а кнопка выбора папки
       // спрятана внизу слева. Первый запуск открываем на «Моей музыке», где
@@ -1400,6 +1428,11 @@ async function runVkSync() {
   }
   if (result?.state === 'no-token') {
     setVkUI({ hasToken: false, syncing: false, status: '' });
+    return;
+  }
+  // Папка ещё не выбрана: это первое, что нужно сделать, иначе качать некуда.
+  if (result?.state === 'no-folder') {
+    setVkUI({ syncing: false, status: result.message || 'Сначала выберите папку с музыкой.' });
     return;
   }
   if (result?.state === 'error') {

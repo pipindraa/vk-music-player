@@ -34,6 +34,13 @@ function isInside(root, target) {
   return Boolean(relative) && !relative.startsWith('..') && !path.isAbsolute(relative);
 }
 
+// Папка библиотеки ещё не выбрана. path.join('', 'Плейлисты') — это
+// относительный путь, то есть запись в текущий каталог процесса. Молча писать
+// туда нельзя, поэтому явная ошибка вместо «оно где-то создалось».
+function assertLibraryRoot(root) {
+  if (!root) throw new PlaylistError('no-folder', 'Сначала выберите папку с музыкой.');
+}
+
 // Имя подборки становится именем папки, поэтому всё, чем Windows ломает путь,
 // заменяем пробелом. Точки в конце Windows молча отбрасывает — убираем сами.
 function normalizeName(value) {
@@ -94,6 +101,9 @@ class PlaylistStore {
 
   async #existingPlaylists(names) {
     const result = [];
+    // Папка библиотеки ещё не выбрана: относительный «Плейлисты» здесь ничего
+    // не значит, и проверять нечего.
+    if (!this.libraryRoot) return result;
     for (const name of names) {
       try {
         const stat = await fs.stat(path.join(this.playlistsRoot, name));
@@ -131,6 +141,7 @@ class PlaylistStore {
   }
 
   async create(name) {
+    assertLibraryRoot(this.libraryRoot);
     const clean = normalizeName(name);
     const { editable } = await this.load();
     if (editable.includes(clean)) throw new PlaylistError('exists', `Плейлист «${clean}» уже есть.`);

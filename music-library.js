@@ -3,9 +3,11 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { pathToFileURL } = require('node:url');
 const { buildArtistMap, canonicalArtist, cleanTitle, displayKey } = require('./clean-names');
+const { readAudioTags } = require('./music-tags');
 
 const AUDIO_EXTENSIONS = new Set(['.mp3', '.m4a', '.wav', '.ogg', '.flac', '.webm', '.aac']);
 const IGNORED_DIRECTORY_NAMES = new Set(['Служебные', 'Восстановленные', 'node_modules']);
+const UNKNOWN_ARTIST = 'Неизвестный исполнитель';
 
 // Порядок «как в ВК»: свежие добавленные сверху. Файлы не хранят дату добавления,
 // поэтому порядок берётся из снятого когда-то дампа моей музыки ВК (data/vk-order.json),
@@ -29,15 +31,47 @@ function normalizeText(value) {
   return value.trim().replace(/\s+/g, ' ');
 }
 
+// Файлы с чужого компьютера редко названы ровно «Исполнитель - Название».
+// Бывает номер трека впереди («01. …», «01 - …») и длинное тире вместо дефиса.
+// Без этого половина коллекции попадала бы в «Неизвестного исполнителя».
+const TRACK_NUMBER = /^\d{1,3}\s*[.)]\s+(.+)$/;
+const TRACK_NUMBER_DASH = /^\d{1,3}\s+[-–—]\s+(.+)$/;
+const SEPARATORS = [' - ', ' – ', ' — ', ' − '];
+
+function stripTrackNumber(value) {
+  const match = value.match(TRACK_NUMBER) || value.match(TRACK_NUMBER_DASH);
+  return match ? match[1] : value;
+}
+
+// Дефис в названии тоже встречается («Jay-Z»), поэтому делим по первому
+// разделителю, окружённому пробелами, а не по любому тире.
+function splitArtistTitle(value) {
+  let at = -1;
+  let width = 0;
+  for (const separator of SEPARATORS) {
+    const index = value.indexOf(separator);
+    if (index !== -1 && (at === -1 || index < at)) {
+      at = index;
+      width = separator.length;
+    }
+  }
+  if (at === -1) return null;
+  return {
+    artist: normalizeText(value.slice(0, at)),
+    title: normalizeText(value.slice(at + width)),
+  };
+}
+
 function parseFilename(fileName) {
   const withoutExtension = path.basename(fileName, path.extname(fileName));
-  const separator = withoutExtension.indexOf(' - ');
-  if (separator === -1) {
-    return { artist: 'Неизвестный исполнитель', title: normalizeText(withoutExtension) };
+  const cleaned = stripTrackNumber(withoutExtension);
+  const split = splitArtistTitle(cleaned);
+  if (!split) {
+    return { artist: UNKNOWN_ARTIST, title: normalizeText(cleaned) };
   }
   return {
-    artist: normalizeText(withoutExtension.slice(0, separator)) || 'Неизвестный исполнитель',
-    title: normalizeText(withoutExtension.slice(separator + 3)) || withoutExtension,
+    artist: split.artist || UNKNOWN_ARTIST,
+    title: split.title || cleaned,
   };
 }
 
@@ -51,6 +85,9 @@ async function walk(directory, root, tracks, options = {}) {
     const fullPath = path.join(directory, entry.name);
     if (entry.isDirectory()) {
       if (IGNORED_DIRECTORY_NAMES.has(entry.name)) continue;
+      // В структурном режиме папки «Моя музыка» и «Плейлисты» уже обойдены:
+      // второй проход по ним дал бы каждый трек дважды.
+      if (options.skipStructured && ['Моя музыка', 'Плейлисты'].includes(entry.name)) continue;
       await walk(fullPath, root, tracks, options);
       continue;
     }
@@ -69,19 +106,34 @@ async function walk(directory, root, tracks, options = {}) {
     } else if (topFolder === 'Плейлисты') {
       collection = 'playlist';
       playlist = pathParts[1] || 'Без названия';
-    } else if (options.singleFolderName) {
-      playlist = options.singleFolderName;
+    } else if (options.singleFolderName || options.rootAsMyMusic) {
+      // Обычная папка с песнями, без раскладки «Моя музыка»/«Плейлисты»:
+      // это и есть «Моя музыка» целиком. Иначе раздел «Моя музыка» был бы
+      // пустым, а все треки лежали бы в одной безымянной подборке.
+      collection = 'myMusic';
+      playlist = 'Моя музыка';
     }
 
     const stat = await fs.stat(fullPath);
+    // Теги — запасной вариант, а не замена. В библиотеке, где имя файла уже
+    // «Исполнитель - Название», теги часто содержат мусор («Lavf58.20.100»),
+    // и доверять им вместо имени нельзя. А вот «01. Song.mp3» без тегов
+    // бесполезен: ни человеку, ни поиску обложек.
+    let artist = parsed.artist;
+    let title = parsed.title;
+    if (options.readTags !== false && parsed.artist === UNKNOWN_ARTIST) {
+      const tags = await readAudioTags(fullPath);
+      if (tags?.artist) artist = normalizeText(tags.artist);
+      if (tags?.title) title = normalizeText(tags.title);
+    }
     tracks.push({
       id: makeId(fullPath),
       filePath: fullPath,
       url: pathToFileURL(fullPath).href,
       fileName: entry.name,
       relativePath,
-      artist: parsed.artist,
-      title: parsed.title,
+      artist,
+      title,
       playlist,
       collection,
       size: stat.size,
@@ -142,6 +194,10 @@ async function scanLibrary(rootDirectory, options = {}) {
         if (error.code !== 'ENOENT') throw error;
       }
     }
+    // Песни, лежащие прямо в корне или в его обычных подпапках, тоже
+    // принадлежат человеку: в структуре «Моя музыка»/«Плейлисты» их никто не
+    // копировал, но пропадать из плеера они не должны.
+    await walk(root, root, tracks, { skipStructured: true, rootAsMyMusic: true });
   } else {
     await walk(root, root, tracks, { singleFolderName: path.basename(root) });
   }
