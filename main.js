@@ -51,7 +51,15 @@ function wireAutoUpdater() {
 
 async function readSettings() {
   try {
-    return JSON.parse(await fs.readFile(path.join(app.getPath('userData'), 'settings.json'), 'utf8'));
+    const settings = JSON.parse(await fs.readFile(path.join(app.getPath('userData'), 'settings.json'), 'utf8'));
+    // Старые версии считали в missing и записи без ссылки. Если сохранённые
+    // числа совпадают, то все «пропавшие» были недоступными, и настоящих
+    // пропаж нет: иначе карточка после разблокировки снова скажет про 19.
+    const last = settings?.lastVkSync;
+    if (last && Number(last.missing) > 0 && Number(last.missing) === Number(last.noUrl)) {
+      last.missing = 0;
+    }
+    return settings;
   } catch {
     return {};
   }
