@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { cleanText, buildArtistMap, canonicalArtist, partKey } = require('../clean-names');
+const { cleanText, buildArtistMap, canonicalArtist, partKey, splitArtists } = require('../clean-names');
 
 test('убирает приписки сайтов из названия', () => {
   assert.equal(cleanText('я схавал опиат [vk.com_reuploads]'), 'я схавал опиат');
@@ -56,4 +56,20 @@ test('диакритика не мешает узнать тот же трек',
   assert.equal(partKey('cafuné'), partKey('cafune'));
   assert.equal(partKey('Beyoncé'), partKey('Beyonce'));
   assert.equal(partKey('Motörhead'), partKey('Motorhead'));
+});
+
+// Старый ARTIST_SPLIT съедал «feat» без точки, точка оставалась в начале
+// следующего исполнителя: из «A feat. FEDUK» получалось ". FEDUK", и в карте
+// побеждали имена с ведущей точкой (10 треков показывались как «. Feduk»).
+test('feat. не оставляет точку в имени следующего исполнителя', () => {
+  assert.deepEqual(splitArtists('A feat. FEDUK'), ['A', 'FEDUK']);
+  assert.deepEqual(splitArtists('Miyagi feat. Andy Panda'), ['Miyagi', 'Andy Panda']);
+  assert.deepEqual(splitArtists('Sean Paul feat Dua Lipa'), ['Sean Paul', 'Dua Lipa']);
+  assert.deepEqual(splitArtists('X ft. Y'), ['Y']);
+
+  const map = buildArtistMap(['A feat. FEDUK', 'FEDUK', 'Benjamingotbenz']);
+  const dotted = [...map.values()].filter((form) => form.startsWith('.'));
+  assert.deepEqual(dotted, []);
+  assert.equal(canonicalArtist('FEDUK', map), 'FEDUK');
+  assert.equal(canonicalArtist('A feat. FEDUK', map), 'A feat. FEDUK');
 });

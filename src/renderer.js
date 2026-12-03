@@ -1739,6 +1739,64 @@ function editablePlaylists() {
   return (state.library?.playlists || []).filter((item) => item.editable);
 }
 
+// «Куда» в окне добавления: не системный выпадающий список, а список строк
+// с обложкой подборки и числом треков. Открывается кнопкой, закрывается по
+// выбору, клику мимо или Esc.
+function renderTargetPicker() {
+  const editable = editablePlaylists();
+  const target = state.pick?.target || '';
+  const current = editable.find((item) => item.name === target) || null;
+  const nameNode = $('#playlist-target-name');
+  const metaNode = $('#playlist-target-meta');
+  if (nameNode) nameNode.textContent = current ? current.name : (editable.length ? 'Выберите плейлист' : 'Своих плейлистов пока нет');
+  if (metaNode) {
+    metaNode.textContent = current
+      ? `${current.count} ${pluralTracks(current.count)} · копия файла`
+      : (editable.length ? 'Куда скопировать выбранные треки' : 'Создайте первый плейлист');
+  }
+  const button = $('#playlist-target-button');
+  if (button) button.classList.toggle('is-empty', !current);
+  const dot = $('#playlist-target-dot');
+  if (dot) {
+    const url = current ? state.covers.get(`playlist\u0000${current.name}`) : null;
+    if (url) {
+      dot.classList.remove('art-placeholder');
+      dot.innerHTML = `<img src="${url}" alt="" loading="lazy" draggable="false">`;
+    } else {
+      dot.classList.add('art-placeholder');
+      dot.textContent = (current?.name || '♪').trim().charAt(0).toUpperCase() || '♪';
+    }
+  }
+  const list = $('#playlist-target-list');
+  if (!list) return;
+  list.innerHTML = editable.map((item) => {
+    const url = state.covers.get(`playlist\u0000${item.name}`);
+    const art = url
+      ? `<span class="target-row-art"><img src="${url}" alt="" loading="lazy" draggable="false"></span>`
+      : `<span class="target-row-art art-placeholder"><span>${escapeHtml((item.name || '?').trim().charAt(0).toUpperCase())}</span></span>`;
+    const picked = item.name === target;
+    return `
+      <button class="target-row ${picked ? 'picked' : ''}" type="button" role="option" aria-selected="${picked}" data-target="${escapeHtml(item.name)}">
+        ${art}
+        <span class="target-row-text"><b>${escapeHtml(item.name)}</b><i>${item.count} ${pluralTracks(item.count)}</i></span>
+        <span class="target-row-check" aria-hidden="true">${picked ? '✓' : ''}</span>
+      </button>`;
+  }).join('') || '<div class="target-empty">Своих плейлистов пока нет — создайте новый.</div>';
+}
+
+function toggleTargetList(open) {
+  const list = $('#playlist-target-list');
+  const button = $('#playlist-target-button');
+  if (!list || !button) return;
+  const next = open === undefined ? list.hidden : open;
+  list.hidden = !next;
+  button.setAttribute('aria-expanded', String(next));
+}
+
+function closeTargetList() {
+  toggleTargetList(false);
+}
+
 // Что показать в «Куда»: только свои подборки. Чужие перенесённые сюда не
 // попадают — их состав трогать нельзя.
 function openPlaylistModal(options = {}) {
@@ -1750,11 +1808,8 @@ function openPlaylistModal(options = {}) {
     || (playlistInfo(state.playlist)?.editable ? state.playlist : null);
   const target = editable.some((item) => item.name === preferred) ? preferred : (editable[0]?.name || '');
   state.pick = { target, selected: new Set(fromRow), search: '', rendered: 0 };
-  $('#playlist-target').innerHTML = editable.length
-    ? editable
-      .map((item) => `<option value="${escapeHtml(item.name)}" ${item.name === target ? 'selected' : ''}>${escapeHtml(item.name)} · ${item.count}</option>`)
-      .join('')
-    : '<option value="">Своих плейлистов пока нет</option>';
+  closeTargetList();
+  renderTargetPicker();
   $('#playlist-search').value = '';
   const status = $('#playlist-modal-status');
   status.textContent = '';
@@ -1774,6 +1829,7 @@ function openPlaylistModal(options = {}) {
 function closePlaylistModal() {
   const modal = $('#playlist-modal');
   if (modal) modal.hidden = true;
+  closeTargetList();
   state.pick = null;
 }
 
@@ -1835,6 +1891,7 @@ function renderPlaylistPicks(reset = true) {
   if (!candidates.length) list.innerHTML = '<div class="empty-pick">Ничего не нашлось</div>';
   queueCoverPrefetch(slice);
   updatePickSummary();
+  renderTargetPicker();
 }
 
 function updatePickSummary() {
@@ -1912,6 +1969,7 @@ async function importExternalFiles() {
 function switchPlaylistTarget(name) {
   if (!state.pick) return;
   state.pick.target = name;
+  closeTargetList();
   // Треки, которые уже лежат в этом плейлисте, второй раз не выбираем.
   for (const id of [...state.pick.selected]) {
     const track = findTrack(id);
@@ -1955,10 +2013,6 @@ async function submitNewPlaylist() {
   $('#playlist-new-row').hidden = true;
   await loadLibrary({ keepModal: true });
   // Новый плейлист сразу становится целью: остаётся только отметить треки.
-  const editable = editablePlaylists();
-  $('#playlist-target').innerHTML = editable
-    .map((item) => `<option value="${escapeHtml(item.name)}" ${item.name === result.name ? 'selected' : ''}>${escapeHtml(item.name)} · ${item.count}</option>`)
-    .join('');
   if (state.pick) { state.pick.target = result.name; state.pick.selected.clear(); }
   renderPlaylistPicks();
   status.className = 'modal-status ok';
@@ -1983,7 +2037,21 @@ function bindPlaylistEvents() {
     state.pick.selected.clear();
     renderPlaylistPicks();
   });
-  $('#playlist-target')?.addEventListener('change', (event) => switchPlaylistTarget(event.target.value));
+  $('#playlist-target-button')?.addEventListener('click', () => {
+    const list = $('#playlist-target-list');
+    toggleTargetList(list ? list.hidden : true);
+  });
+  $('#playlist-target-list')?.addEventListener('click', (event) => {
+    const row = event.target.closest('[data-target]');
+    if (!row) return;
+    switchPlaylistTarget(row.dataset.target);
+  });
+  // Клик мимо списка закрывает его, но сам клик по кнопке обрабатывается выше.
+  document.addEventListener('pointerdown', (event) => {
+    if ($('#playlist-target-list')?.hidden) return;
+    if (event.target.closest('.target-picker')) return;
+    closeTargetList();
+  }, true);
   $('#playlist-search')?.addEventListener('input', (event) => {
     if (!state.pick) return;
     state.pick.search = event.target.value;
@@ -2008,7 +2076,10 @@ function bindPlaylistEvents() {
     if (event.target.id === 'playlist-modal') closePlaylistModal();
   });
   document.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape' && !$('#playlist-modal')?.hidden) closePlaylistModal();
+    if (event.key !== 'Escape' || $('#playlist-modal')?.hidden) return;
+    // Сначала закрывается выпадающий список «Куда», окно — вторым Esc.
+    if (!$('#playlist-target-list')?.hidden) { closeTargetList(); return; }
+    closePlaylistModal();
   });
 }
 

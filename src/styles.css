@@ -176,6 +176,33 @@ body.light { color-scheme:light; --bg:#edf1f7; --panel:#fff; --panel-2:#f0f3f8; 
 .pick-text i{color:var(--muted);font-size:11px;margin-top:1px}
 .pick-where{color:var(--muted-2);font-size:11px;max-width:34%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;flex:none}
 .empty-pick{color:var(--muted);text-align:center;padding:26px 0;font-size:13px}
+/* «Куда»: не системный select, а список строк с обложкой подборки и счётчиком. */
+.target-field{display:flex;flex-direction:column;gap:6px;margin-bottom:12px}
+.target-label{font-size:12px;color:var(--muted)}
+.target-picker{position:relative}
+.target-button{display:flex;align-items:center;gap:10px;width:100%;padding:8px 10px;background:#ffffff06;border:1px solid var(--line);border-radius:10px;color:var(--text);text-align:left;transition:.15s ease}
+.target-button:hover{background:#ffffff0b;border-color:#ffffff1a}
+.target-button[aria-expanded="true"]{border-color:#5b8cff66;box-shadow:0 0 0 3px #5b8cff1f}
+.target-button.is-empty .target-text b{color:var(--muted)}
+.target-dot{width:34px;height:34px;flex:none;border-radius:8px;overflow:hidden;display:grid;place-items:center;font-size:14px;color:#dfe7ff;background:linear-gradient(140deg,#324976,#39405f)}
+.target-dot img{width:100%;height:100%;object-fit:cover;display:block}
+.target-text{flex:1;min-width:0;display:flex;flex-direction:column}
+.target-text b{font-weight:500;font-size:13px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.target-text i{font-style:normal;color:var(--muted);font-size:11px;margin-top:1px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.target-caret{color:var(--muted-2);font-size:12px;flex:none;transition:transform .15s ease}
+.target-button[aria-expanded="true"] .target-caret{transform:rotate(180deg)}
+.target-list{position:absolute;left:0;right:0;top:calc(100% + 6px);z-index:80;max-height:250px;overflow:auto;padding:5px;background:linear-gradient(180deg,var(--panel-2),var(--panel));border:1px solid var(--line);border-radius:12px;box-shadow:0 18px 44px rgba(0,0,0,.45)}
+.target-list[hidden]{display:none}
+.target-row{display:flex;align-items:center;gap:10px;width:100%;padding:6px 8px;border-radius:8px;background:transparent;color:var(--text);text-align:left}
+.target-row:hover{background:#ffffff0a}
+.target-row.picked{background:#5b8cff18}
+.target-row-art{width:30px;height:30px;flex:none;border-radius:7px;overflow:hidden;display:grid;place-items:center;background:linear-gradient(140deg,#324976,#39405f);color:#dfe7ff;font-size:12px}
+.target-row-art img{width:100%;height:100%;object-fit:cover;display:block}
+.target-row-text{flex:1;min-width:0;display:flex;flex-direction:column}
+.target-row-text b{font-weight:500;font-size:13px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.target-row-text i{font-style:normal;color:var(--muted-2);font-size:11px;margin-top:1px}
+.target-row-check{width:16px;flex:none;text-align:center;color:var(--accent-2);font-size:13px}
+.target-empty{padding:12px 10px;color:var(--muted);font-size:12px;text-align:center}
 /* Меню «как в ВК»: компактный список подборок у кнопки «＋». */
 .playlist-menu{position:fixed;z-index:70;background:linear-gradient(180deg,var(--panel-2),var(--panel));border:1px solid var(--line);border-radius:12px;box-shadow:0 18px 44px rgba(0,0,0,.45);padding:6px;display:flex;flex-direction:column;max-height:min(70vh,420px)}
 .playlist-menu[hidden]{display:none}

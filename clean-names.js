@@ -65,7 +65,10 @@ function dropLeadingArtist(title, artist) {
 }
 
 const FEAT = /^(feat\.?|ft\.?|при уч\.?)\s+/i;
-const ARTIST_SPLIT = /\s*(&|\+|\bx\b|\bх\b|,|\bfeat\.?\b|\bft\.?\b)\s*/i;
+// «feat.» оканчивается точкой, а \b между точкой и пробелом не срабатывает:
+// разделитель съедал только «feat», и точка оставалась в начале следующего
+// исполнителя (". FEDUK"). Точку в разделителе больше не оставляем.
+const ARTIST_SPLIT = /\s*(&|\+|\bx\b|\bх\b|,|\bfeat\.?(?=\s|$)|\bft\.?(?=\s|$))\s*/i;
 
 function partKey(part) {
   return part

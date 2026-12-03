@@ -226,10 +226,20 @@
         <button class="icon-button" id="playlist-modal-close" title="Закрыть">×</button>
       </div>
       <p class="modal-text" id="playlist-modal-text"></p>
-      <label class="modal-field">
-        <span>Куда</span>
-        <select id="playlist-target"></select>
-      </label>
+      <div class="target-field">
+        <span class="target-label">Куда</span>
+        <div class="target-picker">
+          <button class="target-button" id="playlist-target-button" type="button" aria-haspopup="listbox" aria-expanded="false">
+            <span class="target-dot" id="playlist-target-dot">♪</span>
+            <span class="target-text">
+              <b id="playlist-target-name">Плейлист не выбран</b>
+              <i id="playlist-target-meta">Создайте свой плейлист</i>
+            </span>
+            <span class="target-caret" aria-hidden="true">⌄</span>
+          </button>
+          <div class="target-list" id="playlist-target-list" role="listbox" aria-label="Куда добавить" hidden></div>
+        </div>
+      </div>
       <label class="search-box playlist-search">
         <span>⌕</span>
         <input id="playlist-search" type="search" placeholder="Найти трек в библиотеке" autocomplete="off">
