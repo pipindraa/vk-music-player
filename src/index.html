@@ -19,7 +19,9 @@
       </div>
 
       <nav class="main-nav" aria-label="Основная навигация">
-        <button class="nav-item active" data-view="all"><span class="nav-icon">⌂</span>Моя музыка</button>
+        <button class="nav-item active" data-view="home"><span class="nav-icon">⌂</span>Главная</button>
+        <button class="nav-item" data-view="myMusic"><span class="nav-icon">♫</span>Моя музыка</button>
+        <button class="nav-item" data-view="artists"><span class="nav-icon">☺</span>Музыканты</button>
         <button class="nav-item" data-view="recent"><span class="nav-icon">◷</span>Недавно слушали</button>
         <button class="nav-item" data-view="favorites"><span class="nav-icon">♡</span>Любимые</button>
       </nav>
@@ -71,27 +73,48 @@
         <button class="round-button" id="mini-toggle" title="Маленький плеер">⤡</button>
       </header>
 
-      <section class="hero-card">
-        <div class="hero-art" id="hero-art"><span>♫</span></div>
-        <div class="hero-copy">
+      <section class="page-head">
+        <div class="page-copy">
           <span class="eyebrow" id="hero-eyebrow">ВАША БИБЛИОТЕКА</span>
           <h1 id="hero-title">Моя музыка</h1>
           <p id="hero-subtitle">Сканируем локальную коллекцию…</p>
-          <div class="hero-actions">
-            <button class="primary-button" id="play-all">▶ Слушать всё</button>
-            <button class="secondary-button" id="shuffle-all">⤨ Перемешать</button>
-            <button class="secondary-button" id="playlist-add" title="Добавить треки в этот плейлист">＋ Добавить треки</button>
-            <button class="secondary-button" id="playlist-create" title="Создать свой плейлист">＋ Новый плейлист</button>
-            <span class="hero-note" id="hero-note"></span>
-          </div>
+        </div>
+        <div class="page-actions">
+          <button class="primary-button" id="play-all">▶ Слушать всё</button>
+          <button class="secondary-button" id="shuffle-all">⤨ Перемешать</button>
+          <button class="secondary-button" id="playlist-add" title="Добавить треки в этот плейлист" hidden>＋ Добавить треки</button>
         </div>
       </section>
 
+      <section class="home" id="home-sections" hidden>
+        <div class="shelf-head">
+          <h2>Плейлисты</h2>
+          <button class="text-button" id="playlist-create" title="Создать свой плейлист">＋ Новый плейлист</button>
+        </div>
+        <div class="playlist-grid" id="playlist-grid"></div>
+
+        <div class="shelf-head">
+          <h2>Музыканты</h2>
+          <button class="text-button" id="artists-more">Смотреть всех</button>
+        </div>
+        <div class="artist-grid" id="artist-grid"></div>
+      </section>
+
+      <section class="artists-page" id="artists-page" hidden>
+        <div class="artist-list-head">
+          <h2>Все музыканты <span id="artists-total"></span></h2>
+          <label class="search-box artist-search">
+            <span>⌕</span>
+            <input id="artist-filter" type="search" placeholder="Найти музыканта" autocomplete="off">
+          </label>
+        </div>
+        <div class="artist-list" id="artist-list"></div>
+      </section>
+
       <section class="toolbar">
-        <div class="tabs" role="tablist">
-          <button class="tab" data-filter="all">Все треки</button>
-          <button class="tab active" data-filter="myMusic">Моя музыка</button>
-          <button class="tab" data-filter="playlist">Плейлисты</button>
+        <div class="section-heading">
+          <div><h2 id="list-title">Моя музыка</h2><span id="list-meta">0 композиций</span></div>
+          <button class="text-button" id="clear-search" hidden>Очистить поиск</button>
         </div>
         <div class="sort-control">
           <label for="sort-select">Сортировка</label>
@@ -104,10 +127,6 @@
       </section>
 
       <section class="track-section">
-        <div class="section-heading">
-          <div><h2 id="list-title">Все треки</h2><span id="list-meta">0 композиций</span></div>
-          <button class="text-button" id="clear-search" hidden>Очистить поиск</button>
-        </div>
         <div class="track-list" id="track-list">
           <div class="loading-state"><div class="spinner"></div><span>Читаем музыку с диска…</span></div>
         </div>

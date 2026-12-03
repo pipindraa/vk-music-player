@@ -148,9 +148,18 @@ class VkSync {
     // Адрес API вынесен в поле, чтобы тесты могли подставить локальный сервер.
     this.apiBase = apiBase || API_URL;
     this.statePath = path.join(userDataDir, 'vk-sync.json');
-    this.targetDir = path.join(libraryRoot, 'Моя музыка');
     this.state = null;
     this.running = null;
+  }
+
+  // Папки считаются от корня библиотеки каждый раз: корень может смениться
+  // через «Выбрать папку», и запомненный путь стал бы врать.
+  get targetDir() {
+    return path.join(this.libraryRoot, 'Моя музыка');
+  }
+
+  get playlistsDir() {
+    return path.join(this.libraryRoot, 'Плейлисты');
   }
 
   async loadState() {
@@ -163,11 +172,22 @@ class VkSync {
         // audio-id, которые скачал именно плеер: только их можно удалять.
         managed: Array.isArray(raw.managed) ? raw.managed : [],
         order: Array.isArray(raw.order) ? raw.order : [],
+        // Плейлисты ВК: отдельная память на каждую подборку, потому что один
+        // и тот же трек лежит в нескольких папках под разными именами.
+        playlists: raw.playlists && typeof raw.playlists === 'object' ? raw.playlists : {},
+        // Отложенные массовые удаления: ключи, которые ВК «потерял» в прошлый
+        // раз. Удаляем только когда тот же список придёт второй раз подряд.
+        pending: raw.pending && typeof raw.pending === 'object'
+          ? { files: raw.pending.files || '', playlists: raw.pending.playlists || {} }
+          : { files: '', playlists: {} },
         lastSyncAt: raw.lastSyncAt || null,
         lastError: raw.lastError || null,
       };
     } catch {
-      this.state = { files: {}, managed: [], order: [], lastSyncAt: null, lastError: null };
+      this.state = {
+        files: {}, managed: [], order: [], playlists: {},
+        pending: { files: '', playlists: {} }, lastSyncAt: null, lastError: null,
+      };
     }
     return this.state;
   }
@@ -186,24 +206,108 @@ class VkSync {
   }
 
   // Токен передаётся аргументом и не хранится в этом модуле.
+  //
+  // ВК иногда отдаёт страницу короче запрошенной, хотя count говорит, что записей
+  // больше. Останавливаться на «пришло меньше 200» нельзя: тогда список молча
+  // обрывается на середине, и синхронизация решает, что остальные треки удалили.
+  // Идём по offset до исчерпания count и помечаем результат: complete = false
+  // означает «список неполный, удалять по нему ничего нельзя».
   async listAudio(token) {
     const collected = [];
     let reportedCount = null;
-    for (let offset = 0; offset < MAX_AUDIO; offset += PAGE_SIZE) {
-      const page = await callApi('audio.get', { count: PAGE_SIZE, offset }, token, this.apiBase);
+    let failed = false;
+    for (let offset = 0; offset < MAX_AUDIO;) {
+      let page;
+      try {
+        page = await callApi('audio.get', { count: PAGE_SIZE, offset }, token, this.apiBase);
+      } catch (error) {
+        failed = true;
+        break;
+      }
       const items = Array.isArray(page?.items) ? page.items : Array.isArray(page) ? page : [];
       if (typeof page?.count === 'number') reportedCount = page.count;
       if (!items.length) break;
       collected.push(...items);
-      if (items.length < PAGE_SIZE) break;
-      if (reportedCount !== null && collected.length >= reportedCount) break;
+      offset += items.length;
+      if (reportedCount !== null && offset >= reportedCount) break;
     }
-    return uniqueBy(collected, audioId);
+    const unique = uniqueBy(collected, audioId);
+    unique.complete = !failed && (reportedCount === null || collected.length >= reportedCount);
+    unique.reported = reportedCount;
+    return unique;
   }
 
-  async listDirectory() {
+  // Все подборки пользователя. Чужие плейлисты ВК сюда не приходят: запрос идёт
+  // по owner_id, то есть только по своим.
+  async listPlaylists(token, ownerId) {
+    if (!ownerId) return [];
+    const collected = [];
+    let offset = 0;
+    for (let page = 0; page < 20; page += 1) {
+      const response = await callApi('audio.getPlaylists', {
+        owner_id: ownerId, count: PAGE_SIZE, offset,
+      }, token, this.apiBase);
+      const items = Array.isArray(response?.items) ? response.items : [];
+      if (!items.length) break;
+      collected.push(...items);
+      offset += items.length;
+      if (typeof response?.count === 'number' && offset >= response.count) break;
+      if (items.length < PAGE_SIZE) break;
+    }
+    return uniqueBy(collected, (playlist) => `${playlist.owner_id}_${playlist.id}`);
+  }
+
+  // Треки одной подборки. access_key нужен для чужого плейлиста; для своего
+  // ВК отдаёт и без него, поэтому передаём как есть — undefined просто не уйдёт.
+  // Пагинация — как в listAudio(): до исчерпания count, без ранней остановки.
+  async listPlaylistAudio(token, playlist) {
+    const collected = [];
+    let reportedCount = null;
+    let failed = false;
+    for (let offset = 0; offset < MAX_AUDIO;) {
+      let page;
+      try {
+        page = await callApi('audio.get', {
+          owner_id: playlist.owner_id,
+          playlist_id: playlist.id,
+          access_key: playlist.access_key,
+          count: PAGE_SIZE,
+          offset,
+        }, token, this.apiBase);
+      } catch (error) {
+        failed = true;
+        break;
+      }
+      const items = Array.isArray(page?.items) ? page.items : Array.isArray(page) ? page : [];
+      if (typeof page?.count === 'number') reportedCount = page.count;
+      if (!items.length) break;
+      collected.push(...items);
+      offset += items.length;
+      if (reportedCount !== null && offset >= reportedCount) break;
+    }
+    // declared — сколько ВК заявил в самой подборке (playlist.count). Если
+    // реально пришло меньше, список неполный: удалять по нему нельзя.
+    const declared = typeof playlist.count === 'number' ? playlist.count : reportedCount;
+    const unique = uniqueBy(collected, audioId);
+    unique.complete = !failed && (declared === null || collected.length >= declared);
+    unique.reported = declared;
+    return unique;
+  }
+
+  // Имя папки подборки на диске: у Windows запрещены \ / : * ? " < > |, а «/»
+  // в названии ВК («Loli in early 20s / Rory in early 20s») уже превращён в «_».
+  folderForPlaylist(title) {
+    const cleaned = String(title || '')
+      .replace(/[\\/:*?"<>|]/g, '_')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .replace(/\.+$/, '');
+    return cleaned || 'Без названия';
+  }
+
+  async listDirectoryIn(directory) {
     try {
-      const names = await fs.readdir(this.targetDir);
+      const names = await fs.readdir(directory);
       return names.filter((name) => /\.mp3$/i.test(name));
     } catch {
       return [];
@@ -211,10 +315,14 @@ class VkSync {
   }
 
   // Сопоставляет записи ВК с файлами на диске: ключ трека и имя файла.
-  async plan(token) {
+  // directory по умолчанию — «Моя музыка»; для подборки передаётся её папка.
+  async plan(token, options = {}) {
     const state = await this.loadState();
+    const directory = options.directory || this.targetDir;
+    const remembered = options.remembered || state.files;
+    const managed = options.managed || state.managed;
     const records = sortByDate(await this.listAudio(token));
-    const files = await this.listDirectory();
+    const files = await this.listDirectoryIn(directory);
 
     const byName = new Map(files.map((name) => [name.toLocaleLowerCase(), name]));
     const byKey = new Map();
@@ -226,14 +334,19 @@ class VkSync {
 
     const present = [];
     const missing = [];
+    // Одна песня = один файл, даже если ВК отдаёт её несколькими записями.
+    const seenUnits = new Set();
     for (const audio of records) {
       const key = audioId(audio);
       const artist = audio.artist || '';
       const title = audio.title || '';
+      const unit = `${trackKey(artist, title)}\u0000${audio.duration ?? ''}`;
+      if (seenUnits.has(unit)) continue;
+      seenUnits.add(unit);
       const expected = safeFileName(artist, title);
-      const remembered = state.files[key];
+      const saved = remembered[key];
       const found = [
-        remembered,
+        saved,
         expected,
         byKey.get(trackKey(artist, title)),
       ].find((name) => name && byName.has(name.toLocaleLowerCase()));
@@ -246,9 +359,9 @@ class VkSync {
 
     // Раньше качали сами, а из ВК запись пропала — значит её удалили.
     const currentKeys = new Set(records.map(audioId));
-    const managedFiles = state.managed
+    const managedFiles = managed
       .filter((key) => !currentKeys.has(key))
-      .map((key) => ({ key, file: state.files[key] }))
+      .map((key) => ({ key, file: remembered[key] }))
       .filter((item) => item.file && byName.has(item.file.toLocaleLowerCase()));
 
     return { records, present, missing, removed: managedFiles };
@@ -343,24 +456,89 @@ class VkSync {
     return this.running;
   }
 
-  async #run(token, { downloadFiles = true, coverLimit = 24 } = {}) {
-    const state = await this.loadState();
-    this.emit({ type: 'start' });
-    const plan = await this.plan(token);
-    const summary = {
-      total: plan.records.length,
-      present: plan.present.length,
-      missing: plan.missing.length,
-      downloaded: 0,
-      covers: 0,
-      removed: 0,
-      failed: [],
-      lastSyncAt: new Date().toISOString(),
+  // Скачивание одной папки: «Моя музыка» или подборка. Общая часть вынесена
+  // сюда, чтобы обе синхронизации вели себя одинаково — имена, память о файлах,
+  // удаление только своего, самопроверка.
+  async #syncFolder({ records, directory, remembered, managed, pending = null, downloadFiles, coverLimit, label, summary }) {
+    const local = {
+      records: sortByDate(records),
+      present: [],
+      missing: [],
+      removed: [],
     };
-    this.emit({ type: 'plan', ...summary });
+    const byName = new Map((await this.listDirectoryIn(directory)).map((name) => [name.toLocaleLowerCase(), name]));
+    const byKey = new Map();
+    for (const name of byName.values()) {
+      const parsed = splitFileName(name);
+      const key = trackKey(parsed.artist, parsed.title);
+      if (key !== '\u0000' && !byKey.has(key)) byKey.set(key, name);
+    }
+    // ВК хранит одну и ту же песню несколькими записями (разные id, одинаковые
+    // исполнитель, название и длительность). В папке такая песня должна лежать
+    // одним файлом: вторую запись запоминаем как ссылку на первый файл, а не
+    // качаем ещё раз как « (2)». Разная длительность — это другая версия
+    // (remix/slowed/обрезка), её оставляем отдельным файлом.
+    const unitOf = (audio) => `${trackKey(audio.artist || '', audio.title || '')}\u0000${audio.duration ?? ''}`;
+    const byUnit = new Map();
+    const aliasOf = new Map();
+    for (const audio of local.records) {
+      const unit = unitOf(audio);
+      const first = byUnit.get(unit);
+      if (first) { aliasOf.set(audioId(audio), audioId(first)); continue; }
+      byUnit.set(unit, audio);
+    }
+    const unique = local.records.filter((audio) => !aliasOf.has(audioId(audio)));
+    for (const audio of unique) {
+      const key = audioId(audio);
+      const artist = audio.artist || '';
+      const title = audio.title || '';
+      const expected = safeFileName(artist, title);
+      const saved = remembered[key];
+      const found = [saved, expected, byKey.get(trackKey(artist, title))]
+        .find((name) => name && byName.has(name.toLocaleLowerCase()));
+      if (found) local.present.push({ key, artist, title, file: byName.get(found.toLocaleLowerCase()), audio });
+      else local.missing.push({ key, artist, title, expected, audio });
+    }
+    // Все записи, включая дубли: иначе запись-дубль попадёт в «удалённые» и
+    // синхронизация снесёт файл, которым пользуется её же близнец.
+    //
+    // Удаляем только по полному списку. Если ВК отдал его наполовину (сеть,
+    // лимит страниц), «записи нет в текущем списке» не значит «её удалили»:
+    // иначе один неудачный запрос сносит сотни живых файлов.
+    const currentKeys = new Set(local.records.map(audioId));
+    local.complete = records.complete !== false;
+    const candidates = (local.complete ? managed : [])
+      .filter((key) => !currentKeys.has(key))
+      .map((key) => ({ key, file: remembered[key] }))
+      .filter((item) => item.file && byName.has(item.file.toLocaleLowerCase()));
+    // Массовое «исчезновение» — почти всегда сбой ответа, а не чистка плейлиста.
+    // Сразу удаляем только то, что похоже на ручную правку. Если под нож идёт
+    // больше десятой части подборки (и хотя бы пять файлов), первый прогон
+    // только запоминает список, а удаляет второй — если ВК повторит тот же ответ.
+    const tooMany = candidates.length > 5 && candidates.length > managed.length / 10;
+    const fingerprint = candidates.map((item) => item.key).sort().join(',');
+    const agreed = pending && pending.keys === fingerprint;
+    local.removed = tooMany && !agreed ? [] : candidates;
+    if (pending) {
+      if (tooMany && !agreed) pending.keys = fingerprint;
+      else pending.keys = '';
+    }
+    if (tooMany && !agreed) {
+      local.withheld = candidates.length;
+      summary.withheld = (summary.withheld || 0) + candidates.length;
+      this.emit({ type: 'removal-held', playlist: label || null, count: candidates.length });
+    }
 
-    // Итоговое имя файла: если такое имя уже занято другим треком, добавляем « (2)».
-    const usedNames = new Set((await this.listDirectory()).map((name) => name.toLocaleLowerCase()));
+    summary.total += unique.length;
+    summary.present += local.present.length;
+    summary.missing += local.missing.length;
+
+    // Папки подборки может ещё не быть: она появляется вместе с первым файлом.
+    if (downloadFiles && local.missing.some((item) => item.audio.url)) {
+      await fs.mkdir(directory, { recursive: true });
+    }
+
+    const usedNames = new Set(byName.keys());
     const pickName = (wanted) => {
       const stem = wanted.replace(/\.mp3$/i, '');
       let candidate = wanted;
@@ -376,16 +554,16 @@ class VkSync {
     const downloaded = [];
     let skippedNoUrl = 0;
     if (downloadFiles) {
-      // Заранее знаем, у кого нет ссылки: прогресс не должен обещать скачивание.
-      const withoutUrl = new Set(plan.missing.filter((item) => !item.audio.url).map((item) => item.key));
-      for (let index = 0; index < plan.missing.length; index += 1) {
-        const item = plan.missing[index];
+      const withoutUrl = new Set(local.missing.filter((item) => !item.audio.url).map((item) => item.key));
+      for (let index = 0; index < local.missing.length; index += 1) {
+        const item = local.missing[index];
         this.emit({
           type: 'progress',
           index: index + 1,
-          total: plan.missing.length,
+          total: local.missing.length,
           artist: item.artist,
           title: item.title,
+          playlist: label || null,
           noUrl: withoutUrl.has(item.key),
         });
         // Архивные записи («Аудиозаписи») бывают без прямой ссылки.
@@ -395,46 +573,129 @@ class VkSync {
         }
         try {
           const name = pickName(item.expected);
-          const target = path.join(this.targetDir, name);
+          const target = path.join(directory, name);
           await this.download(item.audio.url, target);
-          state.files[item.key] = name;
-          if (!state.managed.includes(item.key)) state.managed.push(item.key);
+          remembered[item.key] = name;
+          if (!managed.includes(item.key)) managed.push(item.key);
           summary.downloaded += 1;
           downloaded.push({ ...item, file: name });
           await this.persist();
         } catch (error) {
-          summary.failed.push({ artist: item.artist, title: item.title, reason: error.message });
-          this.emit({ type: 'failed', artist: item.artist, title: item.title, reason: error.message });
+          summary.failed.push({ artist: item.artist, title: item.title, reason: error.message, playlist: label || null });
+          this.emit({ type: 'failed', artist: item.artist, title: item.title, reason: error.message, playlist: label || null });
         }
       }
     }
-    summary.noUrl = skippedNoUrl;
+    summary.noUrl += skippedNoUrl;
 
     // Уже лежащие на диске треки запоминаем, но НЕ помечаем «своими»:
     // если их уберут из ВК, файлы пользователя останутся на месте.
-    for (const item of plan.present) {
-      if (!state.files[item.key]) state.files[item.key] = item.file;
+    for (const item of local.present) {
+      if (!remembered[item.key]) remembered[item.key] = item.file;
+    }
+    // Запись-дубль запоминает тот же файл, что и её близнец: иначе на следующем
+    // прогоне она снова покажется отсутствующей и sync опять скачает « (2)».
+    for (const [alias, first] of aliasOf) {
+      if (remembered[first]) remembered[alias] = remembered[first];
     }
     await this.persist();
 
-    // Порядок «как в ВК»: на первом месте реально существующий файл, если он есть.
-    state.order = plan.records.map((audio) => {
-      const key = audioId(audio);
-      const hit = plan.present.find((item) => item.key === key);
-      if (hit) return hit.file;
-      const done = downloaded.find((item) => item.key === key);
-      return done ? done.file : null;
+    // Удалённые в ВК убираем только если файл скачал сам плеер. Файл, на
+    // который ссылается другая живая запись (дубль), не трогаем никогда.
+    if (downloadFiles && local.removed.length) {
+      const aliveFiles = new Set(Object.entries(remembered)
+        .filter(([key]) => currentKeys.has(key))
+        .map(([, file]) => String(file || '').toLocaleLowerCase()));
+      for (const item of local.removed) {
+        if (aliveFiles.has(String(item.file || '').toLocaleLowerCase())) {
+          // Запись убрали, но тот же файл нужен её близнецу: забываем только ключ.
+          const managedIndex = managed.indexOf(item.key);
+          if (managedIndex >= 0) managed.splice(managedIndex, 1);
+          delete remembered[item.key];
+          continue;
+        }
+        const target = path.join(directory, item.file);
+        try {
+          await fs.unlink(target);
+          summary.removed += 1;
+          const managedIndex = managed.indexOf(item.key);
+          if (managedIndex >= 0) managed.splice(managedIndex, 1);
+          delete remembered[item.key];
+        } catch { /* файла уже нет — не страшно */ }
+      }
+      await this.persist();
+    }
+
+    // Самопроверка: каждая запись ВК должна найтись на диске. Память о прошлых
+    // прогонах могла устареть — файл переименовали или перенесли.
+    if (VERIFY_FILES && downloadFiles) {
+      for (const item of await this.#verifyIn(directory, local.records, remembered)) {
+        summary.unverified.push(label ? { ...item, playlist: label } : item);
+      }
+    }
+
+    return { plan: local, downloaded };
+  }
+
+  async #run(token, { downloadFiles = true, coverLimit = 24, ownerId = null, playlists = true } = {}) {
+    const state = await this.loadState();
+    this.emit({ type: 'start' });
+    const records = await this.listAudio(token);
+    const summary = {
+      total: 0,
+      present: 0,
+      missing: 0,
+      downloaded: 0,
+      covers: 0,
+      removed: 0,
+      failed: [],
+      unverified: [],
+      noUrl: 0,
+      playlists: [],
+      lastSyncAt: new Date().toISOString(),
+    };
+
+    const myMusic = await this.#syncFolder({
+      records,
+      directory: this.targetDir,
+      remembered: state.files,
+      managed: state.managed,
+      pending: { get keys() { return state.pending.files; }, set keys(v) { state.pending.files = v; } },
+      downloadFiles,
+      coverLimit,
+      label: null,
+      summary,
     });
+    this.emit({ type: 'plan', ...summary });
+
+    // Порядок «как в ВК»: на первом месте реально существующий файл, если он есть.
+    // Дубль-запись находит файл своего близнеца по той же паре «песня + длительность»,
+    // иначе такая запись выпадала бы из порядка и трек уезжал в конец списка.
+    //
+    // Неполный список порядок не переписывает: иначе один сбой сети оставил бы
+    // в настройках обрезанный порядок, и «Моя музыка» потеряла бы треки.
+    if (myMusic.plan.complete) {
+      const orderByUnit = new Map();
+      const rememberOrder = (audio, file) => {
+        const unit = `${trackKey(audio.artist || '', audio.title || '')}\u0000${audio.duration ?? ''}`;
+        if (!orderByUnit.has(unit)) orderByUnit.set(unit, file);
+      };
+      for (const item of myMusic.plan.present) rememberOrder(item.audio, item.file);
+      for (const item of myMusic.downloaded) rememberOrder(item.audio, item.file);
+      state.order = myMusic.plan.records.map((audio) => {
+        const unit = `${trackKey(audio.artist || '', audio.title || '')}\u0000${audio.duration ?? ''}`;
+        return orderByUnit.get(unit) || null;
+      });
+    }
 
     // Обложки: свежие записи важнее всего, их и обрабатываем первыми.
     // Уже закэшированные и те, где поиск однажды не дал результата, не трогаем —
-    // лимит тратится только на новые. Иначе редкие треки без обложки каждый
-    // прогон занимают весь лимит, и свежие записи остаются без картинки.
+    // лимит тратится только на новые.
     if (this.coverCache) {
       const candidates = [];
-      for (const audio of plan.records) {
+      for (const audio of myMusic.plan.records) {
         const key = audioId(audio);
-        const item = plan.present.find((entry) => entry.key === key) || downloaded.find((entry) => entry.key === key);
+        const item = myMusic.plan.present.find((entry) => entry.key === key) || myMusic.downloaded.find((entry) => entry.key === key);
         if (!item) continue;
         const artist = stripJunk(item.artist) || 'Неизвестный исполнитель';
         const title = cleanTitle(stripJunk(item.title), artist) || 'Без названия';
@@ -445,24 +706,66 @@ class VkSync {
       if (candidates.length) summary.covers = await this.syncCovers(candidates, coverLimit);
     }
 
-    // Удалённые в ВК убираем только если файл скачал сам плеер.
-    if (downloadFiles && plan.removed.length) {
-      for (const item of plan.removed) {
-        const target = path.join(this.targetDir, item.file);
-        try {
-          await fs.unlink(target);
-          summary.removed += 1;
-          state.managed = state.managed.filter((key) => key !== item.key);
-          delete state.files[item.key];
-        } catch { /* файла уже нет — не страшно */ }
+    // Подборки ВК. Каждая — своя папка и своя память: один и тот же трек
+    // в разных подборках лежит отдельными файлами, и склеивать их нельзя.
+    if (playlists && ownerId) {
+      let list = [];
+      try {
+        list = await this.listPlaylists(token, ownerId);
+      } catch (error) {
+        summary.playlistError = error?.message || String(error);
       }
-      await this.persist();
-    }
-
-    // Самопроверка: каждая запись ВК должна найтись на диске. Память о прошлых
-    // прогонах могла устареть — файл переименовали или перенесли.
-    if (VERIFY_FILES && downloadFiles) {
-      summary.unverified = await this.#verify(plan.records, state.files);
+      for (const playlist of list) {
+        const folder = this.folderForPlaylist(playlist.title);
+        const directory = path.join(this.playlistsDir, folder);
+        const memory = state.playlists[folder] && typeof state.playlists[folder] === 'object'
+          ? state.playlists[folder]
+          : { files: {}, managed: [] };
+        state.playlists[folder] = memory;
+        if (!memory.files) memory.files = {};
+        if (!Array.isArray(memory.managed)) memory.managed = [];
+        let items = [];
+        try {
+          items = await this.listPlaylistAudio(token, playlist);
+        } catch (error) {
+          summary.playlists.push({
+            title: playlist.title, folder, total: playlist.count || 0, present: 0,
+            missing: 0, downloaded: 0, failed: 1, noUrl: 0, error: error?.message || String(error),
+          });
+          summary.failed.push({ artist: '', title: playlist.title, reason: error?.message || String(error), playlist: folder });
+          continue;
+        }
+        const before = { total: summary.total, present: summary.present, missing: summary.missing, downloaded: summary.downloaded, noUrl: summary.noUrl, removed: summary.removed, failed: summary.failed.length };
+        this.emit({ type: 'playlist-start', playlist: playlist.title, folder, total: items.length });
+        const pendingKeys = { get keys() { return state.pending.playlists[folder] || ''; }, set keys(v) { state.pending.playlists[folder] = v; } };
+        try {
+          await this.#syncFolder({
+            records: items,
+            directory,
+            remembered: memory.files,
+            managed: memory.managed,
+            pending: pendingKeys,
+            downloadFiles,
+            coverLimit,
+            label: folder,
+            summary,
+          });
+        } catch (error) {
+          summary.failed.push({ artist: '', title: playlist.title, reason: error?.message || String(error), playlist: folder });
+        }
+        summary.playlists.push({
+          title: playlist.title,
+          folder,
+          total: summary.total - before.total,
+          present: summary.present - before.present,
+          missing: summary.missing - before.missing,
+          downloaded: summary.downloaded - before.downloaded,
+          removed: summary.removed - before.removed,
+          noUrl: summary.noUrl - before.noUrl,
+          failed: summary.failed.length - before.failed,
+        });
+        this.emit({ type: 'playlist-done', playlist: playlist.title, folder, ...summary.playlists[summary.playlists.length - 1] });
+      }
     }
 
     state.lastSyncAt = summary.lastSyncAt;
@@ -483,8 +786,8 @@ class VkSync {
   // Без него подмена файла (запись ВК называется иначе, чем файл на диске)
   // считается пропажей, и синхронизация каждый раз обещает скачать её заново,
   // хотя план её уже нашёл.
-  async #verify(records, remembered = {}) {
-    const names = await this.listDirectory();
+  async #verifyIn(directory, records, remembered = {}) {
+    const names = await this.listDirectoryIn(directory);
     const byName = new Set(names.map((name) => name.toLocaleLowerCase()));
     const byKey = new Set();
     for (const name of names) {
@@ -493,11 +796,17 @@ class VkSync {
       if (key !== '\u0000') byKey.add(key);
     }
     const unverified = [];
+    // Дубли одной песни (одинаковые исполнитель, название и длительность) —
+    // это одна запись на диске, поэтому и проверяем её один раз.
+    const seenUnits = new Set();
     for (const audio of records) {
       const artist = audio.artist || '';
       const title = audio.title || '';
       const expected = safeFileName(artist, title);
       const saved = remembered[audioId(audio)];
+      const unit = `${trackKey(artist, title)}\u0000${audio.duration ?? ''}`;
+      if (seenUnits.has(unit)) continue;
+      seenUnits.add(unit);
       if (byName.has(expected.toLocaleLowerCase())) continue;
       if (saved && byName.has(saved.toLocaleLowerCase())) continue;
       if (byKey.has(trackKey(artist, title))) continue;

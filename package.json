@@ -1,6 +1,6 @@
 {
   "name": "vk-music-player",
-  "version": "0.7.4",
+  "version": "0.7.5",
   "description": "Local VK-style music player for a personal music library",
   "main": "main.js",
   "author": "kiril",
@@ -11,7 +11,7 @@
   },
   "scripts": {
     "start": "electron .",
-    "test": "node --test test/clean-names.test.js test/music-library.test.js",
+    "test": "node --test test/*.test.js",
     "pack": "electron-builder --dir",
     "dist": "electron-builder --win nsis",
     "publish": "electron-builder --win nsis --publish always"

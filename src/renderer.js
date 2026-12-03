@@ -2,10 +2,15 @@
 
 const state = {
   library: null,
-  view: 'all',
-  filter: 'myMusic',
+  // Главная — как в ВК: сверху плейлисты, ниже музыканты. «Мою музыку»,
+  // историю и любимые открывают из левого меню.
+  view: 'home',
   playlist: null,
+  artist: null,
+  artistFilter: '',
   search: '',
+  // Поиск с главной идёт по всей библиотеке, а не только по «Моей музыке».
+  searchAll: false,
   // По умолчанию всегда «Сначала новые»: свежее сверху.
   sort: localStorage.getItem('sortMode') || 'recent',
   current: null,
@@ -74,12 +79,20 @@ function searchHaystack(track) {
   return searchKey(`${track.artist} ${track.title} ${track.playlist}`);
 }
 
+function isHome() {
+  // Активный поиск с главной показывает список результатов вместо плиток.
+  return state.view === 'home' && !state.playlist && !state.artist && !(state.searchAll && state.search.trim());
+}
+
 function visibleTracks() {
   if (!state.library) return [];
-  let source = state.filter === 'all' ? uniqueTracks() : state.library.tracks.filter((track) => track.collection === state.filter);
+  let source = [];
   if (state.playlist) source = state.library.tracks.filter((track) => track.playlist === state.playlist);
-  if (state.view === 'recent') source = state.recent.map((id) => state.library.tracks.find((track) => track.id === id)).filter(Boolean);
-  if (state.view === 'favorites') source = uniqueTracks().filter((track) => state.favorites.has(track.id));
+  else if (state.artist) source = uniqueTracks().filter((track) => track.artist === state.artist);
+  else if (state.view === 'recent') source = state.recent.map((id) => state.library.tracks.find((track) => track.id === id)).filter(Boolean);
+  else if (state.view === 'favorites') source = uniqueTracks().filter((track) => state.favorites.has(track.id));
+  else if (state.view === 'home') source = uniqueTracks();
+  else source = state.library.tracks.filter((track) => track.collection === 'myMusic');
   const query = state.search.trim().toLocaleLowerCase();
   if (query) {
     const needle = searchKey(query);
@@ -105,46 +118,65 @@ function pluralTracks(count) {
 
 function sectionTitle() {
   if (state.playlist) return state.playlist;
+  if (state.artist) return state.artist;
   if (state.view === 'recent') return 'Недавно слушали';
   if (state.view === 'favorites') return 'Любимые треки';
-  if (state.filter === 'myMusic') return 'Моя музыка';
-  if (state.filter === 'playlist') return 'Плейлисты';
-  return 'Все треки';
+  if (state.view === 'myMusic') return 'Моя музыка';
+  if (state.view === 'artists') return 'Музыканты';
+  if (state.searchAll && state.search.trim()) return `Поиск: ${state.search.trim()}`;
+  return 'Главная';
 }
 
 function updateHeader(tracks) {
   const title = sectionTitle();
   const eyebrow = $('#hero-eyebrow');
+  const home = isHome();
   $('#current-section').textContent = title;
   $('#list-title').textContent = title;
   $('#list-meta').textContent = `${tracks.length} ${tracks.length === 1 ? 'композиция' : tracks.length < 5 ? 'композиции' : 'композиций'}`;
   $('#hero-title').textContent = title;
+  const actions = document.querySelector('.page-actions');
+  if (actions) actions.hidden = home || state.view === 'artists';
+  if (home && state.library) {
+    const playlists = realPlaylists().length;
+    const artists = artistSummary().length;
+    $('#hero-subtitle').textContent = `${playlists} ${playlists === 1 ? 'подборка' : playlists < 5 ? 'подборки' : 'подборок'} · ${artists} ${artists % 10 === 1 && artists % 100 !== 11 ? 'музыкант' : 'музыкантов'}`;
+    if (eyebrow) eyebrow.textContent = 'ВАША БИБЛИОТЕКА';
+    // Сортировка относится к списку треков, на главной его нет.
+    return;
+  }
+  if (state.view === 'artists' && state.library) {
+    const artists = artistSummary().length;
+    $('#hero-subtitle').textContent = `${artists} ${artists % 10 === 1 && artists % 100 !== 11 ? 'музыкант' : 'музыкантов'} в вашей коллекции`;
+    if (eyebrow) eyebrow.textContent = 'ВАША БИБЛИОТЕКА';
+    return;
+  }
   // Считаем только текущий раздел: «Моя музыка» — это не вся библиотека,
   // плейлисты (в том числе чужие) в неё не входят.
   const total = state.library ? tracks.length : 0;
   if (state.library) {
     const kind = state.playlist
       ? 'плейлист'
-      : state.view === 'recent'
-        ? 'история'
-        : state.view === 'favorites'
-          ? 'любимые'
-          : state.filter === 'myMusic'
-            ? 'ваша коллекция ВК'
-            : state.filter === 'playlist'
-              ? 'подборки'
+      : state.artist
+        ? 'музыкант'
+        : state.view === 'recent'
+          ? 'история'
+          : state.view === 'favorites'
+            ? 'любимые'
+            : state.view === 'myMusic'
+              ? 'ваша коллекция ВК'
               : 'вся библиотека';
     $('#hero-subtitle').textContent = state.search
       ? `${total} ${pluralTracks(total)} по запросу «${state.search.trim()}»`
       : `${total} ${pluralTracks(total)} · ${kind}`;
-    $('#hero-note').textContent = state.library.root;
   } else {
     $('#hero-subtitle').textContent = 'Сканируем локальную коллекцию…';
-    if ($('#hero-note')) $('#hero-note').textContent = '';
   }
   if (eyebrow) eyebrow.textContent = state.playlist
     ? (playlistInfo(state.playlist)?.editable ? 'МОЙ ПЛЕЙЛИСТ' : 'ПЛЕЙЛИСТ')
-    : 'ВАША БИБЛИОТЕКА';
+    : state.artist
+      ? 'МУЗЫКАНТ'
+      : 'ВАША БИБЛИОТЕКА';
   // Пополнять можно только свои подборки. У чужой кнопка добавления спрятана,
   // чтобы не обещать того, что плеер не станет делать.
   const addButton = $('#playlist-add');
@@ -165,20 +197,135 @@ function playlistCoverMarkup(name) {
   return `<span class="playlist-cover art-placeholder"><span>${escapeHtml(initial || '♫')}</span></span>`;
 }
 
+// Аватар музыканта живёт в том же кэше обложек. Брать его из состояния, а не
+// только подставлять в DOM, обязательно: главная перерисовывается на каждый
+// переход, и вставленная картинка иначе пропадала бы до следующей загрузки.
+function artistCoverMarkup(name) {
+  const url = state.covers.get(`artist\u0000${name}`);
+  if (url) return `<span class="artist-art"><img src="${url}" alt="" loading="lazy" draggable="false"></span>`;
+  const initial = (name || '?').trim().charAt(0).toUpperCase();
+  return `<span class="artist-art art-placeholder"><span>${escapeHtml(initial || '♫')}</span></span>`;
+}
+
 function renderSidebar() {
   const nav = $('#playlist-nav');
-  nav.innerHTML = (state.library?.playlists || []).map((playlist) => `
+  nav.innerHTML = realPlaylists().map((playlist) => `
     <button class="playlist-item ${state.playlist === playlist.name ? 'active' : ''}" data-playlist="${escapeHtml(playlist.name)}">
       ${playlistCoverMarkup(playlist.name)}
       <span class="playlist-name">${escapeHtml(playlist.name)}</span><small>${playlist.count}</small>
     </button>`).join('');
   nav.querySelectorAll('[data-playlist]').forEach((button) => button.addEventListener('click', () => {
-    state.playlist = button.dataset.playlist;
-    state.view = 'all';
-    state.filter = 'all';
-    render();
+    openPlaylist(button.dataset.playlist);
   }));
   queuePlaylistCovers();
+}
+
+function openPlaylist(name) {
+  state.playlist = name;
+  state.artist = null;
+  state.view = 'home';
+  // Строка поиска не должна незаметно фильтровать открытую подборку.
+  state.search = '';
+  state.searchAll = false;
+  const input = $('#search-input');
+  if (input) input.value = '';
+  render();
+  document.querySelector('.content')?.scrollTo({ top: 0 });
+}
+
+function openArtist(name) {
+  state.artist = name;
+  state.playlist = null;
+  state.view = 'home';
+  state.search = '';
+  state.searchAll = false;
+  const input = $('#search-input');
+  if (input) input.value = '';
+  render();
+  document.querySelector('.content')?.scrollTo({ top: 0 });
+}
+
+// «Моя музыка» приходит из сканера как плейлист, если её папка непуста, но
+// это отдельный раздел меню, а не подборка: на главной и в сайдбаре её нет.
+function realPlaylists() {
+  return (state.library?.playlists || []).filter((playlist) => playlist.name !== 'Моя музыка');
+}
+
+// Главная как в ВК: плитки плейлистов и музыканты. Музыканты считаются по
+// уникальным трекам, поэтому один исполнитель не появляется дважды.
+function artistSummary() {
+  const counts = new Map();
+  for (const track of uniqueTracks()) {
+    const name = (track.artist || '').trim();
+    if (!name) continue;
+    counts.set(name, (counts.get(name) || 0) + 1);
+  }
+  return [...counts.entries()]
+    .map(([name, count]) => ({ name, count }))
+    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'ru'));
+}
+
+function renderHome() {
+  const home = $('#home-sections');
+  if (!home) return;
+  home.hidden = !isHome();
+  if (!isHome()) return;
+
+  const grid = $('#playlist-grid');
+  grid.innerHTML = realPlaylists().map((playlist) => `
+    <button class="playlist-tile" data-open-playlist="${escapeHtml(playlist.name)}">
+      <span class="tile-art">${playlistCoverMarkup(playlist.name)}</span>
+      <span class="tile-name">${escapeHtml(playlist.name)}</span>
+      <span class="tile-count">${playlist.count} ${pluralTracks(playlist.count)}</span>
+    </button>`).join('') || '<div class="shelf-empty">Плейлистов пока нет</div>';
+
+  const artists = artistSummary();
+  const visible = artists.slice(0, 12);
+  $('#artist-grid').innerHTML = visible.map((artist) => `
+    <button class="artist-tile" data-open-artist="${escapeHtml(artist.name)}">
+      ${artistCoverMarkup(artist.name)}
+      <span class="tile-name">${escapeHtml(artist.name)}</span>
+      <span class="tile-count">${artist.count} ${pluralTracks(artist.count)}</span>
+    </button>`).join('') || '<div class="shelf-empty">Музыкантов пока нет</div>';
+  const more = $('#artists-more');
+  if (more) more.hidden = artists.length <= 12;
+  queueArtistCovers(visible);
+}
+
+// Раздел «Музыканты»: полный список с фильтром. Сортировка по числу треков —
+// так сверху те, кого действительно слушаешь, а не «·» и «@ник».
+function renderArtistsPage() {
+  const page = $('#artists-page');
+  if (!page) return;
+  const active = state.view === 'artists';
+  page.hidden = !active;
+  if (!active) return;
+  const all = artistSummary();
+  const needle = searchKey(state.artistFilter);
+  const filtered = needle ? all.filter((artist) => searchKey(artist.name).includes(needle)) : all;
+  $('#artists-total').textContent = `${filtered.length} из ${all.length}`;
+  $('#artist-list').innerHTML = filtered.map((artist) => `
+    <button class="artist-row" data-open-artist="${escapeHtml(artist.name)}">
+      <span class="artist-row-name">${escapeHtml(artist.name)}</span>
+      <span class="artist-row-count">${artist.count} ${pluralTracks(artist.count)}</span>
+      <span class="artist-row-go">›</span>
+    </button>`).join('') || '<div class="shelf-empty">Никого не нашлось</div>';
+}
+
+// Аватар музыканта — обложка его трека; грузим не больше нескольких, чтобы
+// главная не начинала качать сотни картинок при открытии.
+function queueArtistCovers(artists) {
+  if (!state.library) return;
+  for (const artist of artists.slice(0, 30)) {
+    const key = `artist\u0000${artist.name}`;
+    if (state.covers.has(key) || state.coverMisses?.has(key)) continue;
+    const track = state.library.tracks.find((item) => item.artist === artist.name);
+    if (!track) continue;
+    const known = state.covers.get(coverKey(track));
+    if (known) { state.covers.set(key, known); applyArtistCover(key, known); continue; }
+    state.coverQueue.push({ ...track, id: `artist:${artist.name}`, artistKey: key });
+  }
+  pumpCovers();
 }
 
 // Обложка плейлиста — обложка одного из его треков: у плейлистов нет
@@ -197,7 +344,7 @@ function usedPlaylistCovers(exceptKey) {
 
 function queuePlaylistCovers() {
   if (!state.library) return;
-  for (const playlist of state.library.playlists || []) {
+  for (const playlist of realPlaylists()) {
     const key = `playlist\u0000${playlist.name}`;
     if (state.covers.has(key) || state.coverMisses?.has(key)) continue;
     if (state.coverQueue.some((item) => item.playlistKey === key)) continue;
@@ -213,7 +360,6 @@ function queuePlaylistCovers() {
       const url = state.covers.get(coverKey(known));
       state.covers.set(key, url);
       applyPlaylistCover(key, url);
-      if (sectionCoverKey() === key) updateHeroArt();
       continue;
     }
     state.coverQueue.push({
@@ -234,7 +380,7 @@ let playlistCoverJob = null;
 function requestPlaylistCovers() {
   if (playlistCoverJob) return;
   playlistCoverJob = (async () => {
-    const missing = (state.library?.playlists || []).filter((playlist) => {
+    const missing = realPlaylists().filter((playlist) => {
       const key = `playlist\u0000${playlist.name}`;
       return !state.covers.has(key) && !state.coverMisses?.has(key);
     });
@@ -246,7 +392,6 @@ function requestPlaylistCovers() {
         if (result?.url && !usedPlaylistCovers(key).has(result.url)) {
           state.covers.set(key, result.url);
           applyPlaylistCover(key, result.url);
-          if (sectionCoverKey() === key) updateHeroArt();
         } else {
           (state.coverMisses ||= new Set()).add(key);
         }
@@ -265,11 +410,24 @@ function artMarkup(track, className = 'mini-art') {
 }
 
 function renderTracks(options = {}) {
+  const home = isHome();
+  const artistsPage = state.view === 'artists';
+  const listVisible = !home && !artistsPage;
+  const toolbar = document.querySelector('.toolbar');
+  const section = document.querySelector('.track-section');
+  if (toolbar) toolbar.hidden = !listVisible;
+  if (section) section.hidden = !listVisible;
   const tracks = visibleTracks();
   updateHeader(tracks);
+  if (!listVisible) {
+    state.rendered = [];
+    state.renderedCount = 0;
+    $('#track-list').innerHTML = '';
+    return;
+  }
   const list = $('#track-list');
   if (!tracks.length) {
-    list.innerHTML = `<div class="empty-state"><strong>Здесь пока пусто</strong><span>${state.search ? 'Попробуйте изменить запрос' : 'Выберите другой раздел или добавьте музыку'}</span></div>`;
+    list.innerHTML = `<div class="empty-state"><strong>Здесь пока пусто</strong><span>${state.search ? 'Попробуйте изменить запрос' : 'Выберите раздел слева'}</span></div>`;
     state.rendered = [];
     return;
   }
@@ -293,7 +451,6 @@ function renderTracks(options = {}) {
     const scroller = document.querySelector('.content');
     if (scroller) scroller.scrollTop = options.keepScroll;
   }
-  updateHeroArt();
 }
 
 const TRACK_PAGE = 120;
@@ -360,25 +517,16 @@ function bindInfiniteTracks() {
   }, { passive: true });
 }
 
-function render(options = {}) { renderSidebar(); renderTracks(options); renderQueue(); syncNavState(); }
+function render(options = {}) { renderSidebar(); renderHome(); renderArtistsPage(); renderTracks(options); renderQueue(); syncNavState(); }
 
-// Подсветка навигации и вкладок должна совпадать с тем, что на экране:
-// после перехода в плейлист вкладка «Моя музыка» больше не активна.
+// Подсветка навигации должна совпадать с тем, что на экране: плейлист и
+// музыкант открываются с главной, поэтому «Главная» остаётся подсвеченной.
 function syncNavState() {
-  const inPlaylist = Boolean(state.playlist);
-  const myMusic = !inPlaylist && state.view === 'all' && state.filter === 'myMusic';
-  const allTracks = !inPlaylist && state.view === 'all' && state.filter === 'all';
-  const collections = !inPlaylist && state.view === 'all' && state.filter === 'playlist';
+  const homeSections = isHome() || Boolean(state.playlist) || Boolean(state.artist);
   document.querySelectorAll('.nav-item').forEach((item) => {
     const view = item.dataset.view;
-    item.classList.toggle('active',
-      (!inPlaylist && view === state.view && !['all'].includes(view))
-      || (view === 'all' && myMusic));
-  });
-  document.querySelectorAll('.tab').forEach((item) => {
-    const filter = item.dataset.filter;
-    item.classList.toggle('active',
-      (filter === 'all' && allTracks) || (filter === 'myMusic' && myMusic) || (filter === 'playlist' && collections));
+    if (view === 'home') { item.classList.toggle('active', homeSections); return; }
+    item.classList.toggle('active', !state.playlist && !state.artist && view === state.view);
   });
 }
 
@@ -400,7 +548,7 @@ function pumpCovers() {
   const CONCURRENCY = 4;
   while (state.coverBusy < CONCURRENCY && state.coverQueue.length) {
     const track = state.coverQueue.shift();
-    const key = track.playlistKey || coverKey(track);
+    const key = track.playlistKey || track.artistKey || coverKey(track);
     if (state.covers.has(key)) continue;
     state.coverBusy += 1;
     window.musicAPI.getCover(track.artist, track.title)
@@ -412,7 +560,8 @@ function pumpCovers() {
           state.covers.set(key, result.url);
           if (track.playlistKey) {
             applyPlaylistCover(track.playlistKey, result.url);
-            if (sectionCoverKey() === track.playlistKey) updateHeroArt();
+          } else if (track.artistKey) {
+            applyArtistCover(track.artistKey, result.url);
           } else {
             applyCoverToDom(track, result.url);
           }
@@ -435,11 +584,32 @@ function pumpCovers() {
 
 function applyPlaylistCover(key, url) {
   const name = key.split('\u0000')[1];
-  const node = [...document.querySelectorAll('[data-playlist]')].find((item) => item.dataset.playlist === name);
-  const cover = node?.querySelector('.playlist-cover');
-  if (cover) {
-    cover.classList.remove('art-placeholder');
-    cover.innerHTML = `<img src="${url}" alt="" loading="lazy" draggable="false">`;
+  const nodes = [...document.querySelectorAll('[data-playlist]')].filter((item) => item.dataset.playlist === name);
+  const tiles = [...document.querySelectorAll('[data-open-playlist]')].filter((item) => item.dataset.openPlaylist === name);
+  for (const node of nodes) {
+    const cover = node.querySelector('.playlist-cover');
+    if (cover) {
+      cover.classList.remove('art-placeholder');
+      cover.innerHTML = `<img src="${url}" alt="" loading="lazy" draggable="false">`;
+    }
+  }
+  for (const tile of tiles) {
+    const art = tile.querySelector('.tile-art .playlist-cover');
+    if (art) {
+      art.classList.remove('art-placeholder');
+      art.innerHTML = `<img src="${url}" alt="" loading="lazy" draggable="false">`;
+    }
+  }
+}
+
+function applyArtistCover(key, url) {
+  const name = key.split('\u0000')[1];
+  for (const tile of document.querySelectorAll('[data-open-artist]')) {
+    if (tile.dataset.openArtist !== name) continue;
+    const art = tile.querySelector('.artist-art');
+    if (!art) continue;
+    art.classList.remove('art-placeholder');
+    art.innerHTML = `<img src="${url}" alt="" loading="lazy" draggable="false">`;
   }
 }
 
@@ -454,28 +624,6 @@ function applyCoverToDom(track, url) {
   rows.forEach((node) => { node.classList.remove('art-placeholder'); node.innerHTML = replacement; });
   const queueRow = document.querySelector(`[data-queue-id="${track.id}"] .mini-art`);
   if (queueRow) { queueRow.classList.remove('art-placeholder'); queueRow.innerHTML = replacement; }
-}
-
-// Обложка раздела в шапке: у плейлиста — его картинка из сайдбара,
-// у «Моей музыки» — тоже, у общей библиотеки остаётся значок.
-function sectionCoverKey() {
-  if (state.playlist) return `playlist\u0000${state.playlist}`;
-  if (state.view === 'recent' || state.view === 'favorites') return '';
-  if (state.filter === 'myMusic') return 'playlist\u0000Моя музыка';
-  return '';
-}
-
-function updateHeroArt() {
-  const art = $('#hero-art');
-  if (!art) return;
-  const url = state.covers.get(sectionCoverKey());
-  if (url) {
-    art.classList.remove('art-placeholder');
-    art.innerHTML = `<img src="${url}" alt="" loading="lazy" draggable="false">`;
-  } else {
-    art.classList.add('art-placeholder');
-    art.innerHTML = '<span>♫</span>';
-  }
 }
 
 // ---- Громкость -------------------------------------------------------------
@@ -717,19 +865,59 @@ async function loadLibrary(libraryPath, options = {}) {
 document.querySelectorAll('[data-view]').forEach((button) => button.addEventListener('click', () => {
   state.view = button.dataset.view;
   state.playlist = null;
-  // «Моя музыка» в сайдбаре — это раздел, а не история или любимые.
-  if (state.view === 'all') state.filter = 'myMusic';
+  state.artist = null;
+  state.search = '';
+  state.searchAll = false;
+  const input = $('#search-input');
+  if (input) input.value = '';
   render();
+  document.querySelector('.content')?.scrollTo({ top: 0 });
 }));
-document.querySelectorAll('[data-filter]').forEach((button) => button.addEventListener('click', () => {
-  state.filter = button.dataset.filter;
-  state.view = 'all';
+$('#playlist-grid')?.addEventListener('click', (event) => {
+  const tile = event.target.closest('[data-open-playlist]');
+  if (tile) openPlaylist(tile.dataset.openPlaylist);
+});
+$('#artist-grid')?.addEventListener('click', (event) => {
+  const tile = event.target.closest('[data-open-artist]');
+  if (tile) openArtist(tile.dataset.openArtist);
+});
+$('#artist-list')?.addEventListener('click', (event) => {
+  const row = event.target.closest('[data-open-artist]');
+  if (row) openArtist(row.dataset.openArtist);
+});
+$('#artists-more')?.addEventListener('click', () => {
+  // Полный список музыкантов — отдельный раздел, а не разворот тысячи кружков
+  // прямо на главной.
+  state.view = 'artists';
   state.playlist = null;
+  state.artist = null;
+  state.search = '';
+  state.searchAll = false;
+  const input = $('#search-input');
+  if (input) input.value = '';
   render();
-}));
-$('#search-input').addEventListener('input', (event) => { state.search = event.target.value; renderTracks(); });
+  document.querySelector('.content')?.scrollTo({ top: 0 });
+});
+$('#artist-filter')?.addEventListener('input', (event) => {
+  state.artistFilter = event.target.value;
+  renderArtistsPage();
+});
+// Поиск с главной ищет по всей библиотеке и показывает результаты списком.
+// Условие считается по разделу, а не через isHome(): isHome() уже учитывает
+// state.searchAll, и от этого поиск мигал бы между плитками и списком.
+$('#search-input').addEventListener('input', (event) => {
+  state.search = event.target.value;
+  const atHomeRoot = state.view === 'home' && !state.playlist && !state.artist;
+  state.searchAll = atHomeRoot && Boolean(state.search.trim());
+  render();
+});
 $('#sort-select').addEventListener('change', (event) => { state.sort = event.target.value; localStorage.setItem('sortMode', state.sort); renderTracks(); });
-$('#clear-search').addEventListener('click', () => { $('#search-input').value = ''; state.search = ''; renderTracks(); });
+$('#clear-search').addEventListener('click', () => {
+  $('#search-input').value = '';
+  state.search = '';
+  state.searchAll = false;
+  render();
+});
 $('#play-all').addEventListener('click', () => playCollection(visibleTracks()));
 $('#shuffle-all').addEventListener('click', () => { setShuffle(true); playCollection(visibleTracks(), true); });
 $('#shuffle-toggle').addEventListener('click', () => setShuffle(!state.shuffle));
@@ -1098,6 +1286,33 @@ async function saveVkToken() {
   }
 }
 
+// Итог синхронизации словами. Один и тот же текст нужен и кнопке (когда она
+// сама ждёт результат), и автозапуску при старте, где ответа кнопки нет.
+function vkSummaryStatus(s = {}) {
+  const parts = [];
+  if (s.downloaded) parts.push(`скачано ${s.downloaded}`);
+  if (s.covers) parts.push(`обложек ${s.covers}`);
+  if (s.removed) parts.push(`удалено ${s.removed}`);
+  if (s.noUrl) parts.push(`без ссылки ${s.noUrl}`);
+  if (s.failed?.length) parts.push(`ошибок ${s.failed.length}`);
+  // Сверка с диском: показываем только то, что ВК отдаёт со ссылкой, но чего
+  // на диске нет. Иначе «без ссылки 186» пугает, хотя 182 из них уже скачаны.
+  const missingFiles = Array.isArray(s.unverified)
+    ? s.unverified.filter((item) => item.reason !== 'no-url')
+    : [];
+  if (missingFiles.length) parts.push(`нет на диске ${missingFiles.length}`);
+  return {
+    status: parts.length ? `Готово: ${parts.join(', ')}` : 'Всё на месте — новых треков нет',
+    lastSync: {
+      at: s.lastSyncAt,
+      downloaded: s.downloaded,
+      covers: s.covers,
+      removed: s.removed,
+      missing: Array.isArray(s.unverified) ? s.unverified.length : null,
+    },
+  };
+}
+
 async function runVkSync() {
   // Кнопка одна на два состояния: без токена она открывает подключение.
   if (!state.vk.hasToken) { openVkModal(); return; }
@@ -1112,30 +1327,8 @@ async function runVkSync() {
     return;
   }
   const s = result.summary || {};
-  const parts = [];
-  if (s.downloaded) parts.push(`скачано ${s.downloaded}`);
-  if (s.covers) parts.push(`обложек ${s.covers}`);
-  if (s.removed) parts.push(`удалено ${s.removed}`);
-  if (s.noUrl) parts.push(`без ссылки ${s.noUrl}`);
-  if (s.failed?.length) parts.push(`ошибок ${s.failed.length}`);
-  // Сверка с диском: показываем только то, что ВК отдаёт со ссылкой, но чего
-  // на диске нет. Иначе «без ссылки 186» пугает, хотя 182 из них уже скачаны.
-  const missingFiles = Array.isArray(s.unverified)
-    ? s.unverified.filter((item) => item.reason !== 'no-url')
-    : [];
-  if (missingFiles.length) parts.push(`нет на диске ${missingFiles.length}`);
-  setVkUI({
-    syncing: false,
-    percent: 100,
-    status: parts.length ? `Готово: ${parts.join(', ')}` : 'Всё на месте — новых треков нет',
-    lastSync: {
-      at: s.lastSyncAt,
-      downloaded: s.downloaded,
-      covers: s.covers,
-      removed: s.removed,
-      missing: Array.isArray(s.unverified) ? s.unverified.length : null,
-    },
-  });
+  const done = vkSummaryStatus(s);
+  setVkUI({ syncing: false, percent: 100, status: done.status, lastSync: done.lastSync });
   // Если что-то появилось на диске — перечитываем библиотеку.
   if (s.downloaded || s.removed) await loadLibrary();
 }
@@ -1185,15 +1378,34 @@ function bindVkEvents() {
           ? `Новых треков: ${payload.missing}. Скачиваю…`
           : 'Новых треков нет — обновляю порядок и обложки…',
       });
+    } else if (payload.type === 'playlist-start') {
+      // Подборки идут после «Моей музыки»: без этой строки статус выглядел бы
+      // так, будто синхронизация всё ещё качает личную музыку.
+      setVkUI({
+        syncing: true,
+        percent: 0,
+        status: `Подборка «${payload.playlist}»: ${payload.total} треков`,
+      });
+    } else if (payload.type === 'playlist-done') {
+      const parts = [];
+      if (payload.downloaded) parts.push(`скачано ${payload.downloaded}`);
+      if (payload.present) parts.push(`на месте ${payload.present}`);
+      if (payload.noUrl) parts.push(`без ссылки ${payload.noUrl}`);
+      if (payload.failed) parts.push(`ошибок ${payload.failed}`);
+      setVkUI({
+        syncing: true,
+        status: `Подборка «${payload.playlist}»: ${parts.join(', ') || 'без изменений'}`,
+      });
     } else if (payload.type === 'progress') {
       const percent = payload.total ? Math.round((payload.index / payload.total) * 100) : 0;
-      // У архивных записей ссылки нет: показываем это честно, а не «качаю».
+      // Архивные записи ВК ссылки не дают: показываем это честно, а не «качаю».
+      const where = payload.playlist ? `«${payload.playlist}» ` : '';
       setVkUI({
         syncing: true,
         percent,
         status: payload.noUrl
-          ? `Проверяю ${payload.index} из ${payload.total}: ${payload.artist} — ${payload.title}`
-          : `Качаю ${payload.index} из ${payload.total}: ${payload.artist} — ${payload.title}`,
+          ? `Проверяю ${where}${payload.index} из ${payload.total}: ${payload.artist} — ${payload.title}`
+          : `Качаю ${where}${payload.index} из ${payload.total}: ${payload.artist} — ${payload.title}`,
       });
     } else if (payload.type === 'cover') {
       // skipped — записи без превью в ВК: их обложку ищет сам кэш, это не сбой.
@@ -1202,6 +1414,18 @@ function bindVkEvents() {
         syncing: true,
         status: `Обложки: ${payload.done} из ${payload.total}${skipped}`,
       });
+    } else if (payload.type === 'removal-held') {
+      // Массовое удаление отложено на второй прогон: говорим об этом прямо,
+      // иначе файлы останутся на диске без объяснения.
+      setVkUI({
+        syncing: true,
+        status: `Похоже на сбой ВК: ${payload.count} треков будто исчезли. Файлы не удаляю, проверю ещё раз при следующей синхронизации.`,
+      });
+    } else if (payload.type === 'done') {
+      // Автозапуск при старте не ждёт ответа в кнопке: без этой ветки статус
+      // оставался бы на последней подборке, будто синхронизация не закончилась.
+      const done = vkSummaryStatus(payload);
+      setVkUI({ syncing: false, percent: 100, status: done.status, lastSync: done.lastSync });
     } else if (payload.type === 'error') {
       setVkUI({ syncing: false, status: `Ошибка: ${payload.message}` });
     }

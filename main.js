@@ -118,11 +118,11 @@ async function readVkToken() {
 async function resolveVkToken({ force = false } = {}) {
   if (vkLogin) {
     const live = await vkLogin.ensureToken({ force });
-    if (live.ok) return { token: live.token, source: 'session' };
+    if (live.ok) return { token: live.token, source: 'session', userId: vkLogin.userId || live.userId || null };
   }
   const fileToken = await readVkToken();
-  if (fileToken) return { token: fileToken, source: 'file' };
-  return { token: '', source: 'none' };
+  if (fileToken) return { token: fileToken, source: 'file', userId: vkLogin?.userId || null };
+  return { token: '', source: 'none', userId: null };
 }
 
 // Файл с токеном мог остаться с прошлой версии — веб-токен живёт 15 минут.
@@ -185,11 +185,13 @@ async function runVkSync(options = {}) {
   if (!token) return { state: 'no-token' };
   const settings = await readSettings();
   const sync = createSync(settings.libraryPath);
+  // Подборки запрашиваются по owner_id: без него ВК отдаст только «Мою музыку».
+  const ownerId = resolved.userId || null;
   syncJob = (async () => {
     try {
       let summary;
       try {
-        summary = await sync.run(token, options);
+        summary = await sync.run(token, { ...options, ownerId });
       } catch (error) {
         // Токен сессии мог истечь между запуском и запросом: обновляем и пробуем
         // ещё раз один раз — пользователю не нужно ничего делать.
@@ -197,7 +199,7 @@ async function runVkSync(options = {}) {
         const fresh = await vkLogin.ensureToken({ force: true });
         if (!fresh.ok) throw error;
         token = fresh.token;
-        summary = await sync.run(token, options);
+        summary = await sync.run(token, { ...options, ownerId: fresh.userId || ownerId });
       }
       await saveSettings({
         ...settings,
@@ -211,6 +213,17 @@ async function runVkSync(options = {}) {
           // Записи ВК, которых после синхронизации нет на диске. Пустой список —
           // значит «всё на месте», и это видно из настроек, а не только из лога.
           missing: Array.isArray(summary.unverified) ? summary.unverified.length : null,
+          playlists: Array.isArray(summary.playlists)
+            ? summary.playlists.map((item) => ({
+              title: item.title,
+              folder: item.folder,
+              total: item.total,
+              present: item.present,
+              missing: item.missing,
+              downloaded: item.downloaded,
+              failed: item.failed,
+            }))
+            : [],
         },
       });
       return { state: 'ok', summary };

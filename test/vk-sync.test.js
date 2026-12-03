@@ -175,13 +175,251 @@ test('ошибка скачивания одного трека не срыва�
   }
 });
 
-test('разные треки с одинаковым именем файла не затирают друг друга', async () => {
-  // «A/B» и «A:B» дают одинаковое имя файла после чистки запрещённых символов.
+test('папка подборки: запрещённые Windows символы заменяются', () => {
+  const sync = new VkSync({ libraryRoot: 'C:/lib', userDataDir: 'C:/data' });
+  assert.equal(sync.folderForPlaylist('Loli in early 20s / Rory in early 20s'), 'Loli in early 20s _ Rory in early 20s');
+  assert.equal(sync.folderForPlaylist('mode: субисабойс'), 'mode_ субисабойс');
+  assert.equal(sync.folderForPlaylist('  вайб  '), 'вайб');
+  assert.equal(sync.folderForPlaylist(''), 'Без названия');
+});
+
+test('синхронизация подборок: своя папка и своя память', async () => {
+  const { root, library, userData } = await makeWorkspace(['A - One.mp3']);
+  try {
+    const sync = makeSync(library, userData, [
+      { owner_id: 1, id: 200, artist: 'A', title: 'One', date: 20, url: 'http://x' },
+    ]);
+    sync.listPlaylists = async () => ([
+      { id: 30, owner_id: 1, title: 'чоткая музыка', count: 2 },
+    ]);
+    sync.listPlaylistAudio = async () => ([
+      { owner_id: 1, id: 900, artist: 'X', title: 'Hit', date: 90, url: 'http://p1' },
+      { owner_id: 1, id: 901, artist: 'Y', title: 'Miss', date: 80 },
+    ]);
+    sync.download = async (url, target) => { await fs.writeFile(target, 'p'.repeat(30000)); return 30000; };
+
+    const summary = await sync.run('token', { ownerId: 1 });
+    assert.equal(summary.playlists.length, 1);
+    const entry = summary.playlists[0];
+    assert.equal(entry.folder, 'чоткая музыка');
+    assert.equal(entry.total, 2);
+    assert.equal(entry.downloaded, 1);
+    assert.equal(entry.noUrl, 1);
+
+    const folder = path.join(library, 'Плейлисты', 'чоткая музыка');
+    assert.deepEqual((await fs.readdir(folder)).sort(), ['X - Hit.mp3']);
+
+    // Память подборки отдельная: «Моя музыка» её не видит.
+    const state = await sync.loadState();
+    assert.deepEqual(Object.keys(state.playlists), ['чоткая музыка']);
+    assert.equal(state.playlists['чоткая музыка'].files['1_900'], 'X - Hit.mp3');
+    assert.deepEqual(state.playlists['чоткая музыка'].managed, ['1_900']);
+    assert.equal(state.files['1_900'], undefined);
+    assert.deepEqual(state.managed, []);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('подборка удаляет только файлы, скачанные плеером', async () => {
+  const { root, library, userData } = await makeWorkspace([]);
+  try {
+    const folder = path.join(library, 'Плейлисты', 'вайб');
+    await fs.mkdir(folder, { recursive: true });
+    await fs.writeFile(path.join(folder, 'Manual - Keep.mp3'), 'mine');
+    await fs.writeFile(path.join(folder, 'Gone - Track.mp3'), 'downloaded');
+
+    const sync = makeSync(library, userData, []);
+    sync.listPlaylists = async () => ([{ id: 55, owner_id: 1, title: 'вайб', count: 1 }]);
+    sync.listPlaylistAudio = async () => ([
+      { owner_id: 1, id: 100, artist: 'Manual', title: 'Keep', date: 10, url: 'http://k' },
+    ]);
+    const state = await sync.loadState();
+    state.playlists['вайб'] = { files: { '1_777': 'Gone - Track.mp3' }, managed: ['1_777'] };
+    await sync.persist();
+
+    const summary = await sync.run('token', { ownerId: 1 });
+    assert.equal(summary.playlists[0].present, 1);
+    assert.equal(summary.playlists[0].removed, 1);
+    // Скачанный плеером исчезнувшего из ВК трека больше нет, ручной файл на месте.
+    assert.deepEqual((await fs.readdir(folder)).sort(), ['Manual - Keep.mp3']);
+    const after = await sync.loadState();
+    assert.deepEqual(after.playlists['вайб'], { files: { '1_100': 'Manual - Keep.mp3' }, managed: [] });
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('без ownerId подборки не запрашиваются', async () => {
+  const { root, library, userData } = await makeWorkspace([]);
+  try {
+    const sync = makeSync(library, userData, []);
+    let called = false;
+    sync.listPlaylists = async () => { called = true; return []; };
+    const summary = await sync.run('token');
+    assert.equal(called, false);
+    assert.deepEqual(summary.playlists, []);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('одна песня двумя записями ВК скачивается одним файлом', async () => {
   const { root, library, userData } = await makeWorkspace([]);
   try {
     const sync = makeSync(library, userData, [
-      { owner_id: 1, id: 200, artist: 'A/B', title: 'Track', date: 20, url: 'http://a' },
-      { owner_id: 2, id: 100, artist: 'A:B', title: 'Track', date: 10, url: 'http://b' },
+      { owner_id: 1, id: 300, artist: 'Кишлак', title: 'Эй', duration: 150, date: 30, url: 'http://a' },
+      { owner_id: 1, id: 200, artist: 'Кишлак', title: 'Эй', duration: 150, date: 20, url: 'http://b' },
+      // Другая длительность — другая версия, её оставляем отдельным файлом.
+      { owner_id: 1, id: 100, artist: 'Кишлак', title: 'Эй', duration: 210, date: 10, url: 'http://c' },
+    ]);
+    sync.download = async (url, target) => { await fs.writeFile(target, 'x'.repeat(30000)); return 30000; };
+
+    const summary = await sync.run('token');
+    assert.equal(summary.total, 2);
+    assert.equal(summary.downloaded, 2);
+    assert.deepEqual((await fs.readdir(path.join(library, 'Моя музыка'))).sort(), ['Кишлак - Эй (2).mp3', 'Кишлак - Эй.mp3']);
+
+    const state = await sync.loadState();
+    // Запись-дубль смотрит на файл близнеца, а не на свой.
+    assert.equal(state.files['1_200'], state.files['1_300']);
+    assert.equal(state.files['1_100'], 'Кишлак - Эй (2).mp3');
+
+    // Повторный прогон ничего не докачивает: дубль уже знает про общий файл.
+    const again = await sync.run('token');
+    assert.equal(again.downloaded, 0);
+    assert.equal(again.missing, 0);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('удаление записи не сносит файл, нужный её дублю', async () => {
+  const { root, library, userData } = await makeWorkspace([]);
+  try {
+    const dir = path.join(library, 'Моя музыка');
+    await fs.writeFile(path.join(dir, 'Кишлак - Эй.mp3'), 'x'.repeat(30000));
+    const sync = makeSync(library, userData, [
+      // В ВК осталась только одна из двух одинаковых записей.
+      { owner_id: 1, id: 300, artist: 'Кишлак', title: 'Эй', duration: 150, date: 30, url: 'http://a' },
+    ]);
+    const state = await sync.loadState();
+    state.files = { '1_300': 'Кишлак - Эй.mp3', '1_200': 'Кишлак - Эй.mp3' };
+    state.managed = ['1_200', '1_300'];
+    await sync.persist();
+
+    const summary = await sync.run('token');
+    assert.equal(summary.removed, 0);
+    assert.equal(summary.downloaded, 0);
+    assert.deepEqual(await fs.readdir(dir), ['Кишлак - Эй.mp3']);
+    const after = await sync.loadState();
+    assert.deepEqual(after.managed, ['1_300']);
+    assert.equal(after.files['1_200'], undefined);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('неполный список ВК не удаляет живые файлы', async () => {
+  const { root, library, userData } = await makeWorkspace([]);
+  try {
+    const dir = path.join(library, 'Моя музыка');
+    await fs.writeFile(path.join(dir, 'A - One.mp3'), 'one');
+    await fs.writeFile(path.join(dir, 'B - Two.mp3'), 'two');
+
+    const sync = makeSync(library, userData, []);
+    // ВК ответил только частью списка: count=5, а записей пришло одна.
+    sync.listAudio = async () => {
+      const records = [{ owner_id: 1, id: 300, artist: 'A', title: 'One', date: 30, url: 'http://x' }];
+      records.complete = false;
+      records.reported = 5;
+      return records;
+    };
+    const state = await sync.loadState();
+    state.files = { '1_300': 'A - One.mp3', '1_200': 'B - Two.mp3' };
+    state.managed = ['1_200'];
+    await sync.persist();
+
+    const summary = await sync.run('token');
+    assert.equal(summary.removed, 0);
+    // Файл, которого не было в неполном ответе, остался на месте.
+    assert.deepEqual((await fs.readdir(dir)).sort(), ['A - One.mp3', 'B - Two.mp3']);
+    const after = await sync.loadState();
+    assert.deepEqual(after.managed, ['1_200']);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('пагинация дочитывает список, если ВК отдаёт короткую страницу', async () => {
+  const { root, library, userData } = await makeWorkspace([]);
+  try {
+    const sync = new VkSync({ libraryRoot: library, userDataDir: userData });
+    // Первая страница короче PAGE_SIZE, но count говорит: записей 300.
+    const pages = [
+      { count: 300, items: Array.from({ length: 120 }, (_, i) => ({ owner_id: 1, id: i + 1 })) },
+      { count: 300, items: Array.from({ length: 180 }, (_, i) => ({ owner_id: 1, id: i + 121 })) },
+    ];
+    let calls = 0;
+    sync.apiBase = 'http://stub';
+    const originalFetch = global.fetch;
+    global.fetch = async (url) => {
+      calls += 1;
+      const body = pages[Math.min(calls - 1, pages.length - 1)];
+      return { ok: true, text: async () => JSON.stringify({ response: body }) };
+    };
+    try {
+      const records = await sync.listAudio('token');
+      assert.equal(records.length, 300);
+      assert.equal(records.complete, true);
+      assert.ok(calls >= 2);
+    } finally {
+      global.fetch = originalFetch;
+    }
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('массовое исчезновение треков удаляется только со второго прогона', async () => {
+  const { root, library, userData } = await makeWorkspace([]);
+  try {
+    const dir = path.join(library, 'Моя музыка');
+    const files = Array.from({ length: 20 }, (_, i) => `A - T${i}.mp3`);
+    for (const file of files) await fs.writeFile(path.join(dir, file), 'x');
+
+    const sync = makeSync(library, userData, []);
+    // ВК отдал только один трек из двадцати — похоже на сбой, а не на чистку.
+    sync.listAudio = async () => {
+      const records = [{ owner_id: 1, id: 1, artist: 'A', title: 'T0', date: 1, url: 'http://x' }];
+      records.complete = true;
+      return records;
+    };
+    const state = await sync.loadState();
+    state.files = Object.fromEntries(files.map((file, i) => [`1_${i + 1}`, file]));
+    state.managed = files.map((_, i) => `1_${i + 1}`);
+    await sync.persist();
+
+    const first = await sync.run('token');
+    assert.equal(first.removed, 0);
+    assert.equal(first.withheld, 19);
+    assert.equal((await fs.readdir(dir)).length, 20);
+
+    // Тот же ответ второй раз — это уже подтверждённая чистка.
+    const second = await sync.run('token');
+    assert.equal(second.removed, 19);
+    assert.deepEqual(await fs.readdir(dir), ['A - T0.mp3']);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('разные треки с одинаковым именем файла не затирают друг друга', async () => {  // «A/B» и «A:B» дают одинаковое имя файла после чистки запрещённых символов.
+  const { root, library, userData } = await makeWorkspace([]);
+  try {
+    const sync = makeSync(library, userData, [
+      { owner_id: 1, id: 200, artist: 'A/B', title: 'Track', duration: 180, date: 20, url: 'http://a' },
+      { owner_id: 2, id: 100, artist: 'A:B', title: 'Track', duration: 205, date: 10, url: 'http://b' },
     ]);
     sync.download = async (url, target) => {
       await fs.writeFile(target, url === 'http://a' ? 'a'.repeat(30000) : 'b'.repeat(30000));
