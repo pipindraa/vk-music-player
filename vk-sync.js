@@ -36,11 +36,16 @@ const VK_ERRORS = {
 };
 
 class VkError extends Error {
-  constructor(code, message, method) {
+  constructor(code, message, method, extra = {}) {
     super(message);
     this.name = 'VkError';
     this.code = code;
     this.method = method;
+    // Код 5 ВК отдаёт и на просроченный токен, и на блокировку аккаунта.
+    // Во втором случае в ответе есть ban_info: тогда понятно, что повторный
+    // вход не поможет.
+    this.blocked = Boolean(extra.blocked);
+    this.restoreUrl = extra.restoreUrl || null;
   }
 }
 
@@ -78,7 +83,11 @@ async function callApi(method, params, token, baseUrl = API_URL) {
   if (data.error) {
     const code = Number(data.error.error_code) || 0;
     const message = VK_ERRORS[code] || data.error.error_msg || `Ошибка ВК ${code}`;
-    throw new VkError(code, message, method);
+    const ban = data.error.ban_info || null;
+    throw new VkError(code, message, method, {
+      blocked: Boolean(ban),
+      restoreUrl: ban?.restore_url || null,
+    });
   }
   return data.response;
 }

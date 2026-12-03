@@ -119,6 +119,19 @@ async function resolveVkToken({ force = false } = {}) {
   if (vkLogin) {
     const live = await vkLogin.ensureToken({ force });
     if (live.ok) return { token: live.token, source: 'session', userId: vkLogin.userId || live.userId || null };
+    // Сессия может быть живой, а музыка закрыта блокировкой аккаунта. Это не
+    // «нет входа»: важно вернуть причину, иначе плеер предложит войти заново,
+    // хотя вход есть и не поможет.
+    if (live.blocked) {
+      return {
+        token: '',
+        source: 'session-blocked',
+        userId: vkLogin.userId || null,
+        blocked: true,
+        restoreUrl: live.restoreUrl || null,
+        message: live.message || null,
+      };
+    }
   }
   const fileToken = await readVkToken();
   if (fileToken) return { token: fileToken, source: 'file', userId: vkLogin?.userId || null };
@@ -182,6 +195,14 @@ async function runVkSync(options = {}) {
   if (syncJob) return syncJob;
   const resolved = await resolveVkToken();
   let token = resolved.token;
+  // Аккаунт заблокирован: не «нет входа», а «ВК закрыл доступ к музыке».
+  if (!token && resolved.blocked) {
+    return {
+      state: 'blocked',
+      message: resolved.message || 'ВК заблокировал доступ к музыке для этого аккаунта.',
+      restoreUrl: resolved.restoreUrl || null,
+    };
+  }
   if (!token) return { state: 'no-token' };
   const settings = await readSettings();
   const sync = createSync(settings.libraryPath);
@@ -194,8 +215,9 @@ async function runVkSync(options = {}) {
         summary = await sync.run(token, { ...options, ownerId });
       } catch (error) {
         // Токен сессии мог истечь между запуском и запросом: обновляем и пробуем
-        // ещё раз один раз — пользователю не нужно ничего делать.
-        if (error?.code !== 5 || resolved.source !== 'session') throw error;
+        // ещё раз один раз — пользователю не нужно ничего делать. Блокировку не
+        // повторяем: свежий токен того же аккаунта получит тот же отказ.
+        if (error?.blocked || error?.code !== 5 || resolved.source !== 'session') throw error;
         const fresh = await vkLogin.ensureToken({ force: true });
         if (!fresh.ok) throw error;
         token = fresh.token;
@@ -212,7 +234,13 @@ async function runVkSync(options = {}) {
           noUrl: summary.noUrl || 0,
           // Записи ВК, которых после синхронизации нет на диске. Пустой список —
           // значит «всё на месте», и это видно из настроек, а не только из лога.
-          missing: Array.isArray(summary.unverified) ? summary.unverified.length : null,
+          //
+          // Считаем только записи со ссылкой: у архивных `content_restricted`
+          // скачать нечего, они уже учтены в noUrl и пропагандой «нет на диске»
+          // быть не должны — иначе автозапуск каждый раз пугает девятнадцатью.
+          missing: Array.isArray(summary.unverified)
+            ? summary.unverified.filter((item) => item.reason !== 'no-url').length
+            : null,
           playlists: Array.isArray(summary.playlists)
             ? summary.playlists.map((item) => ({
               title: item.title,
@@ -229,6 +257,21 @@ async function runVkSync(options = {}) {
       return { state: 'ok', summary };
     } catch (error) {
       const message = error?.message || String(error);
+      // Блокировка аккаунта приходит не при получении токена, а на первом же
+      // запросе к музыке. Отдаём её отдельным состоянием, чтобы UI вёл на
+      // восстановление доступа, а не предлагал войти заново.
+      if (error?.blocked) {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('vk:sync-status', {
+            type: 'blocked',
+            message,
+            restoreUrl: error.restoreUrl || null,
+          });
+        }
+        const fresh = await readSettings();
+        await saveSettings({ ...fresh, lastVkSync: { at: new Date().toISOString(), error: message } });
+        return { state: 'blocked', message, restoreUrl: error.restoreUrl || null };
+      }
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send('vk:sync-status', { type: 'error', message, code: error?.code ?? null });
       }
@@ -271,6 +314,10 @@ ipcMain.handle('settings:get', async () => {
   const fileToken = await readVkToken();
   const sessionState = vkLogin ? await vkLogin.restore() : 'empty';
   const hasSession = sessionState === 'restored';
+  // Пока сессия живая, но ВК мог закрыть доступ к музыке (блокировка аккаунта).
+  // Проверяем токен заранее, чтобы карточка не показывала «Подключён» там, где
+  // ничего не работает, и не предлагала войти заново — вход тут не поможет.
+  if (hasSession) await vkLogin.ensureToken().catch(() => null);
   // Файл с токеном мог остаться от прошлой версии и уже истечь — тогда
   // «Подключён» вводил бы в заблуждение.
   const fileLive = !hasSession && fileToken ? await isFileTokenLive() : false;
@@ -281,6 +328,9 @@ ipcMain.handle('settings:get', async () => {
       hasSession,
       hasToken: hasSession || fileLive,
       tokenHint: fileLive ? maskToken(fileToken) : '',
+      // Сессия живая, но ВК не пускает к музыке: это не «не подключён».
+      blocked: Boolean(hasSession && vkLogin?.lastProbe?.blocked),
+      restoreUrl: vkLogin?.lastProbe?.restoreUrl || null,
       lastSync: settings.lastVkSync || null,
     },
     updates: {
@@ -314,6 +364,15 @@ ipcMain.handle('vk:login', async () => {
   try {
     const result = await vkLogin.login();
     if (!result.ok) {
+      // Вход мог пройти, но ВК всё равно не даёт музыку (блокировка). Тогда
+      // предлагать «попробуйте ещё раз» бессмысленно — нужна разблокировка.
+      if (result.blocked) {
+        return {
+          state: 'blocked',
+          message: 'ВК пустил в аккаунт, но закрыл доступ к музыке. Восстановите доступ на сайте ВК.',
+          restoreUrl: result.restoreUrl || null,
+        };
+      }
       return {
         state: result.reason === 'closed' ? 'cancelled' : 'error',
         message: result.reason === 'closed' ? '' : 'ВК не подтвердил вход. Попробуйте ещё раз.',
@@ -719,6 +778,36 @@ ipcMain.handle('update:open-token', async () => {
 ipcMain.handle('vk:open-auth', async () => {
   await shell.openExternal('https://vk.ru/');
   return { state: 'ok' };
+});
+
+// Восстановление доступа к заблокированному аккаунту. Ссылку даёт сам ВК
+// (`ban_info.restore_url`); если её нет, открываем общую страницу помощи.
+ipcMain.handle('vk:restore-access', async (_event, url) => {
+  const target = typeof url === 'string' && /^https:\/\/([a-z0-9-]+\.)?vk\.(ru|com)\//.test(url)
+    ? url
+    : 'https://vk.ru/restore';
+  await shell.openExternal(target);
+  return { state: 'ok' };
+});
+
+// Проверка доступа к музыке после возврата с сайта ВК: человек разблокировал
+// аккаунт, а плеер должен заметить это сам, без перезапуска.
+ipcMain.handle('vk:recheck', async () => {
+  if (!vkLogin) return { state: 'error', message: 'Вход ВК недоступен.' };
+  const live = await vkLogin.ensureToken({ force: true });
+  if (live.ok) {
+    return {
+      state: 'ok',
+      hasToken: true,
+      hasSession: true,
+      total: live.total,
+    };
+  }
+  return {
+    state: live.blocked ? 'blocked' : 'no-token',
+    blocked: Boolean(live.blocked),
+    restoreUrl: live.restoreUrl || null,
+  };
 });
 
 // Обложки читаются через собственный протокол: renderer получает только имя файла

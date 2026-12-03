@@ -30,6 +30,9 @@ const state = {
   vk: {
     hasToken: false,
     tokenHint: '',
+    // Сессия есть, но ВК закрыл доступ к музыке (блокировка аккаунта).
+    blocked: false,
+    restoreUrl: null,
     lastSync: null,
     syncing: false,
     status: '',
@@ -1149,15 +1152,29 @@ function setVkUI(patch = {}) {
   const bar = $('#vk-progress-bar');
   if (!label) return;
 
-  if (!state.vk.hasToken) {
-    label.textContent = 'Не подключён';
-    meta.textContent = 'Добавляйте треки в «Мою музыку» ВК — плеер подхватит их сам.';
-    connect.title = 'Войти в ВК';
-    connect.disabled = state.vk.syncing;
-    sync.textContent = 'Подключить ВК';
-    sync.classList.remove('secondary-button');
-    sync.classList.add('primary-button');
-    sync.disabled = state.vk.syncing;
+  if (!state.vk.hasToken || state.vk.blocked) {
+    // Два разных «не работает»: входа нет вовсе, или вход есть, но ВК закрыл
+    // музыку аккаунту. Второе лечится на сайте ВК, поэтому кнопка ведёт туда,
+    // а не в форму входа — иначе пользователь бесконечно входит заново.
+    if (state.vk.blocked) {
+      label.textContent = 'Доступ закрыт';
+      meta.textContent = 'ВК заблокировал доступ к музыке этого аккаунта. Восстановите доступ на сайте ВК, вход сохранится.';
+      connect.title = 'Открыть восстановление доступа';
+      connect.disabled = state.vk.syncing;
+      sync.textContent = 'Восстановить доступ';
+      sync.classList.remove('primary-button');
+      sync.classList.add('secondary-button');
+      sync.disabled = state.vk.syncing || !state.vk.restoreUrl;
+    } else {
+      label.textContent = 'Не подключён';
+      meta.textContent = 'Добавляйте треки в «Мою музыку» ВК — плеер подхватит их сам.';
+      connect.title = 'Войти в ВК';
+      connect.disabled = state.vk.syncing;
+      sync.textContent = 'Подключить ВК';
+      sync.classList.remove('secondary-button');
+      sync.classList.add('primary-button');
+      sync.disabled = state.vk.syncing;
+    }
   } else {
     label.textContent = state.vk.syncing ? 'Синхронизация…' : 'Подключён';
     connect.title = 'Выйти из ВК';
@@ -1228,6 +1245,13 @@ async function startVkLogin() {
         // Сразу подтягиваем новые треки — это первое, чего ждёт пользователь.
         runVkSync();
       }, 900);
+    } else if (result?.state === 'blocked') {
+      // Вход прошёл, но ВК закрыл музыку: показываем это прямо в окне и
+      // переводим карточку в состояние «доступ закрыт».
+      status.className = 'modal-status error';
+      status.textContent = result.message || 'ВК закрыл доступ к музыке этого аккаунта.';
+      setVkUI({ hasToken: true, blocked: true, restoreUrl: result.restoreUrl || null, syncing: false });
+      setTimeout(() => closeVkModal(), 1600);
     } else if (result?.state === 'cancelled') {
       status.className = 'modal-status';
       status.textContent = 'Вход отменён — сессия ВК не изменилась.';
@@ -1245,7 +1269,15 @@ async function startVkLogin() {
 
 async function logoutVk() {
   await window.musicAPI.vkLogout?.();
-  setVkUI({ hasToken: false, hasSession: false, tokenHint: '', lastSync: null, status: '' });
+  setVkUI({
+    hasToken: false,
+    hasSession: false,
+    blocked: false,
+    restoreUrl: null,
+    tokenHint: '',
+    lastSync: null,
+    status: '',
+  });
   closeVkModal();
 }
 
@@ -1293,7 +1325,6 @@ function vkSummaryStatus(s = {}) {
   if (s.downloaded) parts.push(`скачано ${s.downloaded}`);
   if (s.covers) parts.push(`обложек ${s.covers}`);
   if (s.removed) parts.push(`удалено ${s.removed}`);
-  if (s.noUrl) parts.push(`без ссылки ${s.noUrl}`);
   if (s.failed?.length) parts.push(`ошибок ${s.failed.length}`);
   // Сверка с диском: показываем только то, что ВК отдаёт со ссылкой, но чего
   // на диске нет. Иначе «без ссылки 186» пугает, хотя 182 из них уже скачаны.
@@ -1301,6 +1332,10 @@ function vkSummaryStatus(s = {}) {
     ? s.unverified.filter((item) => item.reason !== 'no-url')
     : [];
   if (missingFiles.length) parts.push(`нет на диске ${missingFiles.length}`);
+  // Записи без ссылки скачать нельзя никогда (ВК их не отдаёт). Если всё
+  // остальное на месте, не выносим это число в итог: иначе каждый запуск
+  // встречает одним и тем же «без ссылки 19» без единой возможности что-то сделать.
+  if (s.noUrl && (s.downloaded || missingFiles.length)) parts.push(`без ссылки ${s.noUrl}`);
   return {
     status: parts.length ? `Готово: ${parts.join(', ')}` : 'Всё на месте — новых треков нет',
     lastSync: {
@@ -1308,16 +1343,29 @@ function vkSummaryStatus(s = {}) {
       downloaded: s.downloaded,
       covers: s.covers,
       removed: s.removed,
-      missing: Array.isArray(s.unverified) ? s.unverified.length : null,
+      // Только реальные пропажи: записи без ссылки ВК отдать не может.
+      missing: missingFiles.length || null,
     },
   };
 }
 
 async function runVkSync() {
+  // Заблокированный аккаунт: единственное полезное действие — восстановление
+  // на сайте ВК. Повторные входы и синхронизации ничего не изменят.
+  if (state.vk.blocked) { restoreVkAccess(); return; }
   // Кнопка одна на два состояния: без токена она открывает подключение.
   if (!state.vk.hasToken) { openVkModal(); return; }
   setVkUI({ syncing: true, percent: 0, status: 'Читаю список «Моей музыки» ВК…' });
   const result = await window.musicAPI.vkSync();
+  if (result?.state === 'blocked') {
+    setVkUI({
+      syncing: false,
+      blocked: true,
+      restoreUrl: result.restoreUrl || null,
+      status: '',
+    });
+    return;
+  }
   if (result?.state === 'no-token') {
     setVkUI({ hasToken: false, syncing: false, status: '' });
     return;
@@ -1333,9 +1381,42 @@ async function runVkSync() {
   if (s.downloaded || s.removed) await loadLibrary();
 }
 
+// Восстановление доступа: открываем форму ВК в системном браузере. Вход при
+// этом остаётся в сессии плеера, поэтому после разблокировки ничего заново
+// вводить не нужно.
+function restoreVkAccess() {
+  const url = state.vk.restoreUrl || 'https://vk.ru/restore';
+  if (window.musicAPI.vkRestoreAccess) window.musicAPI.vkRestoreAccess(url);
+  else window.open(url, '_blank');
+}
+
+// Возврат в плеер после разблокировки: перепроверяем доступ один раз. Без этого
+// человек разблокирует аккаунт, вернётся, а карточка продолжит говорить
+// «Доступ закрыт» до перезапуска.
+let vkRecheckAt = 0;
+async function recheckVkAccess() {
+  if (!state.vk.blocked || !window.musicAPI.vkRecheck) return;
+  if (Date.now() - vkRecheckAt < 5000) return;
+  vkRecheckAt = Date.now();
+  const result = await window.musicAPI.vkRecheck().catch(() => null);
+  if (result?.state === 'ok') {
+    setVkUI({
+      hasToken: true,
+      blocked: false,
+      restoreUrl: null,
+      status: `В ВК ${result.total} записей — доступ восстановлен`,
+    });
+  } else if (result?.state === 'blocked') {
+    setVkUI({ blocked: true, restoreUrl: result.restoreUrl || state.vk.restoreUrl });
+  }
+}
+
 function bindVkEvents() {
-  // Шестерёнка: без сессии — вход, с сессией — выход из ВК.
+  window.addEventListener('focus', recheckVkAccess);
+  // Шестерёнка: заблокирован — восстановление доступа, без сессии — вход,
+  // с сессией — выход из ВК.
   $('#vk-connect')?.addEventListener('click', () => {
+    if (state.vk.blocked) { restoreVkAccess(); return; }
     if (state.vk.hasToken) logoutVk();
     else openVkModal();
   });
@@ -1361,8 +1442,11 @@ function bindVkEvents() {
     if (!payload) return;
     const status = $('#vk-modal-status');
     if (payload.stage === 'probe-failed' && status) {
-      status.className = 'modal-status';
-      status.textContent = 'ВК пустил в аккаунт, но не выдал доступ к музыке. Попробуйте войти ещё раз.';
+      // Код 5 здесь означает блокировку, а не неверный пароль: повторный вход
+      // того же аккаунта получит тот же отказ. Говорим об этом прямо.
+      status.className = 'modal-status error';
+      status.textContent = 'ВК пустил в аккаунт, но закрыл доступ к музыке. Восстановите доступ на сайте ВК — вход сохранится.';
+      setVkUI({ hasToken: true, blocked: true, syncing: false });
     }
   });
 
@@ -1426,6 +1510,14 @@ function bindVkEvents() {
       // оставался бы на последней подборке, будто синхронизация не закончилась.
       const done = vkSummaryStatus(payload);
       setVkUI({ syncing: false, percent: 100, status: done.status, lastSync: done.lastSync });
+    } else if (payload.type === 'blocked') {
+      // ВК закрыл музыку аккаунту: это не ошибка сети и не конец токена.
+      setVkUI({
+        syncing: false,
+        blocked: true,
+        restoreUrl: payload.restoreUrl || null,
+        status: '',
+      });
     } else if (payload.type === 'error') {
       setVkUI({ syncing: false, status: `Ошибка: ${payload.message}` });
     }

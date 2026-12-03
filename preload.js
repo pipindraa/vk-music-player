@@ -38,6 +38,8 @@ contextBridge.exposeInMainWorld('musicAPI', {
   vkSync: () => ipcRenderer.invoke('vk:sync'),
   vkSyncCovers: () => ipcRenderer.invoke('vk:sync-covers'),
   vkOpenAuth: () => ipcRenderer.invoke('vk:open-auth'),
+  vkRestoreAccess: (url) => ipcRenderer.invoke('vk:restore-access', url),
+  vkRecheck: () => ipcRenderer.invoke('vk:recheck'),
   updateTokenGet: () => ipcRenderer.invoke('update:token-get'),
   updateTokenSet: (token) => ipcRenderer.invoke('update:token-set', token),
   updateTokenClear: () => ipcRenderer.invoke('update:token-clear'),

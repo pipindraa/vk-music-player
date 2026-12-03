@@ -11,7 +11,7 @@
 // продлевается (проверено: auth.refreshToken выдаёт новый, но тот умирает вместе
 // с исходным). Пароль плееру не передаётся — окно входа принадлежит ВК.
 
-const { BrowserWindow, session } = require('electron');
+const { BrowserWindow, session, shell } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 
@@ -33,6 +33,11 @@ function getVkSession() {
 }
 
 // Живой ли токен: пробуем audio.get. Код 5 — токен истёк.
+//
+// ВК отвечает кодом 5 не только на просроченный токен, но и на блокировку
+// аккаунта. Это разные вещи: в первом случае помогает новый токен, во втором —
+// только восстановление доступа на сайте ВК. Поэтому блокировку вытаскиваем
+// отдельно: `ban_info.restore_url` — готовая ссылка на форму восстановления.
 async function probeToken(token) {
   if (!token) return { ok: false, code: 5 };
   const url = new URL('https://api.vk.com/method/audio.get');
@@ -44,7 +49,16 @@ async function probeToken(token) {
       headers: { 'user-agent': 'MoyaMuzyka/1.0 (local music player)' },
     });
     const data = await response.json();
-    if (data.error) return { ok: false, code: data.error.error_code, message: data.error.error_msg };
+    if (data.error) {
+      const ban = data.error.ban_info || null;
+      return {
+        ok: false,
+        code: data.error.error_code,
+        message: data.error.error_msg,
+        blocked: Boolean(ban),
+        restoreUrl: ban?.restore_url || null,
+      };
+    }
     return { ok: true, total: data.response?.count ?? 0 };
   } catch (error) {
     return { ok: false, code: 0, message: String(error?.message || error) };
@@ -72,6 +86,11 @@ class VkLogin {
     this.refreshing = null;
     this.loginWindow = null;
     this.loginResolve = null;
+    // Последняя проверка доступа и кэш блокировки: ВК отвечает кодом 5 с
+    // ban_info, и это надо показать один раз, а не спрашивать заново.
+    this.lastProbe = null;
+    this.lastBlocked = null;
+    this.blockedUntil = 0;
     this.session = getVkSession();
     this.sessionPath = path.join(userDataDir || '', 'vk-session');
   }
@@ -137,6 +156,11 @@ class VkLogin {
     if (!force && this.token && Date.now() < this.expiresAt - REFRESH_BEFORE_MS) {
       return { ok: true, cached: true, token: this.token };
     }
+    // Блокировку не перепроверяем на каждый запрос настроек: ВК не разблокирует
+    // аккаунт за секунду, а лишние запросы к API ни к чему. Через минуту — можно.
+    if (!force && this.blockedUntil > Date.now()) {
+      return this.lastBlocked;
+    }
     if (this.refreshing) return this.refreshing;
     this.refreshing = (async () => {
       let result = await this.#readTokenFromCookies();
@@ -150,8 +174,29 @@ class VkLogin {
       if (!probe.ok) {
         this.token = null;
         this.expiresAt = 0;
-        return { ok: false, reason: 'token-rejected', code: probe.code };
+        // Блокировка — не повод сбрасывать сессию: после восстановления доступа
+        // тот же вход заработает без повторной авторизации. Отдаём её наружу,
+        // чтобы UI сказал правду, а не «Не подключён».
+        this.lastProbe = probe;
+        const blockedResult = {
+          ok: false,
+          reason: 'token-rejected',
+          code: probe.code,
+          blocked: Boolean(probe.blocked),
+          restoreUrl: probe.restoreUrl || null,
+          message: probe.message || null,
+        };
+        // Запоминаем блокировку на минуту, чтобы getSettings не дёргал ВК при
+        // каждом открытии окна. force (кнопка «проверить») это кэш обходит.
+        if (probe.blocked) {
+          this.lastBlocked = blockedResult;
+          this.blockedUntil = Date.now() + 60_000;
+        }
+        return blockedResult;
       }
+      this.lastProbe = probe;
+      this.blockedUntil = 0;
+      this.lastBlocked = null;
       this.token = result.token;
       this.expiresAt = Number(result.expires) * 1000 || Date.now() + 10 * 60_000;
       this.userId = result.userId || null;
@@ -261,6 +306,11 @@ class VkLogin {
           if (result.ok) {
             finish({ ok: true, total: result.total });
             if (!win.isDestroyed()) win.close();
+          } else if (result.blocked) {
+            // Вход есть, но ВК музыку закрыл. Окно не держим: человеку нужен
+            // сайт ВК, а не повторный ввод пароля.
+            finish({ ok: false, blocked: true, restoreUrl: result.restoreUrl || null, message: result.message || null });
+            if (!win.isDestroyed()) win.close();
           } else if (result.reason === 'token-rejected') {
             this.onStatus({ stage: 'probe-failed', code: result.code });
           }
@@ -296,6 +346,9 @@ class VkLogin {
     this.token = null;
     this.expiresAt = 0;
     this.userId = null;
+    this.lastProbe = null;
+    this.lastBlocked = null;
+    this.blockedUntil = 0;
   }
 
   // Сохранённый токен из файла (для обратной совместимости с ручной вставкой).
