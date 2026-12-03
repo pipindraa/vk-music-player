@@ -13,6 +13,7 @@ const {
   audioId,
   VkSync,
   VkError,
+  callApi,
 } = require('../vk-sync');
 
 test('имя файла как в прошлой синхронизации: «Исполнитель - Название.mp3»', () => {
@@ -72,6 +73,19 @@ test('VkError хранит код и понятный текст', () => {
   assert.equal(error.code, 5);
   assert.equal(error.message, 'Токен не принят');
   assert.equal(error.method, 'audio.get');
+  assert.equal(error.blocked, false);
+  assert.equal(error.restoreUrl, null);
+});
+
+test('VkError отличает блокировку аккаунта от истёкшего токена', () => {
+  // ВК отвечает кодом 5 в обоих случаях; различает их только ban_info.
+  const blocked = new VkError(5, 'user is blocked', 'audio.get', {
+    blocked: true,
+    restoreUrl: 'https://m.vk.com/login?act=blocked&api_hash=abc',
+  });
+  assert.equal(blocked.code, 5);
+  assert.equal(blocked.blocked, true);
+  assert.equal(blocked.restoreUrl, 'https://m.vk.com/login?act=blocked&api_hash=abc');
 });
 
 // --- Планирование синхронизации без сети -------------------------------------
@@ -378,6 +392,37 @@ test('пагинация дочитывает список, если ВК отд
     }
   } finally {
     await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('блокировка аккаунта разбирается из ответа ВК, а не как истёкший токен', async () => {
+  const originalFetch = global.fetch;
+  global.fetch = async () => ({
+    ok: true,
+    text: async () => JSON.stringify({
+      error: {
+        error_code: 5,
+        error_msg: 'User authorization failed: user is blocked.',
+        ban_info: {
+          member_name: 'Kirill',
+          message: 'Your account has been blocked',
+          restore_url: 'https://m.vk.com/login?act=blocked&api_hash=abc',
+        },
+      },
+    }),
+  });
+  try {
+    await assert.rejects(
+      () => callApi('audio.get', { count: 1 }, 'token', 'http://stub/'),
+      (error) => {
+        assert.equal(error.code, 5);
+        assert.equal(error.blocked, true);
+        assert.equal(error.restoreUrl, 'https://m.vk.com/login?act=blocked&api_hash=abc');
+        return true;
+      },
+    );
+  } finally {
+    global.fetch = originalFetch;
   }
 });
 
