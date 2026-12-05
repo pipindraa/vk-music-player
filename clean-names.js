@@ -197,6 +197,19 @@ function displayKey(artist, title) {
   return partKey(artist) + '\u0000' + partKey(title);
 }
 
+// Ключ трека для базы плейлистов: тот же вид, что у сканера библиотеки.
+// Считается из «сырых» исполнителя и названия (из имени файла или записи ВК)
+// и не зависит от того, какое написание исполнителя выбрала библиотека:
+// partKey выбрасывает регистр и знаки, stripJunk убирает приписки сайтов.
+// artistMap намеренно не используется: иначе ключ менялся бы от состава
+// библиотеки, и подборка «теряла» бы треки после пересканирования.
+function songKey(artist, title) {
+  const rawArtist = stripJunk(artist) || 'Неизвестный исполнитель';
+  const canonical = canonicalArtist(rawArtist, new Map());
+  const clean = cleanTitle(stripJunk(title), canonical) || stripJunk(title);
+  return displayKey(canonical, clean);
+}
+
 function cleanText(value) {
   return collapseRepeats(stripJunk(value));
 }
@@ -214,6 +227,7 @@ module.exports = {
   displayKey,
   dropLeadingArtist,
   partKey,
+  songKey,
   splitArtists,
   stripJunk,
 };

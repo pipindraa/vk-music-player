@@ -1,26 +1,45 @@
 'use strict';
 
-// Пополнение плейлистов. Файл трека копируется в папку подборки, оригинал
-// остаётся на месте. Писать разрешено только в свои подборки: чужие
-// перенесённые плейлисты открываются только для чтения, иначе один клик
-// мог бы испортить чужой порядок и состав.
+// Плейлисты — это список треков, а не папки с копиями. Вся музыка лежит в
+// одной папке «Моя музыка», а принадлежность к подборке хранится здесь:
+// в playlists.json у каждой подборки есть массив ключей треков. Ключ считается
+// из исполнителя и названия (displayKey) и не зависит от пути файла, поэтому
+// переименование или перенос файла не ломает состав подборки.
+//
+// Писать разрешено только в свои подборки. Чужие (перенесённые) открываются
+// только для чтения: один клик не должен менять чужой порядок и состав.
 
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const { sha256 } = require('./dedupe');
+const { parseFilename } = require('./music-library');
+const { songKey } = require('./clean-names');
 
-const PLAYLISTS_DIR = 'Плейлисты';
+const VERSION = 2;
 const MY_MUSIC_DIR = 'Моя музыка';
+const PLAYLISTS_DIR = 'Плейлисты';
 const SERVICE_DIR = 'Служебные';
-
-// Подборки, которые пользователь собрал сам. Это лишь список по умолчанию,
-// который переносится с компьютера автора: на чужой машине таких папок нет, и
-// пустые записи в меню «Куда» были бы мусором. Реально существующими их делает
-// PlaylistStore.load(): имя остаётся, только если папка подборки есть на диске.
-const DEFAULT_EDITABLE = ['в машину', 'вайб', 'старость', 'трунь трунь 1.1', 'eternal prime'];
-
 const AUDIO_EXTENSIONS = new Set(['.mp3', '.m4a', '.wav', '.ogg', '.flac', '.webm', '.aac']);
 const RESERVED_NAMES = new Set(['.', '..', MY_MUSIC_DIR, SERVICE_DIR, PLAYLISTS_DIR]);
+
+// Старый формат: { editable: [...] } — только имена папок, без состава.
+// Новый: { version: 2, playlists: [{ name, editable, trackIds }] }.
+function fromLegacy(raw) {
+  const editable = Array.isArray(raw?.editable) ? raw.editable : [];
+  return {
+    version: VERSION,
+    playlists: editable
+      .filter((name) => typeof name === 'string' && name.trim())
+      .map((name) => ({ name: String(name).trim(), editable: true, trackIds: [] })),
+  };
+}
+
+function normalizeKey(key) {
+  return String(key || '').trim();
+}
+
+function normalizeKeys(keys) {
+  return [...new Set((Array.isArray(keys) ? keys : [keys]).map(normalizeKey).filter(Boolean))];
+}
 
 class PlaylistError extends Error {
   constructor(code, message) {
@@ -30,20 +49,8 @@ class PlaylistError extends Error {
   }
 }
 
-function isInside(root, target) {
-  const relative = path.relative(path.resolve(root), path.resolve(target));
-  return Boolean(relative) && !relative.startsWith('..') && !path.isAbsolute(relative);
-}
-
-// Папка библиотеки ещё не выбрана. path.join('', 'Плейлисты') — это
-// относительный путь, то есть запись в текущий каталог процесса. Молча писать
-// туда нельзя, поэтому явная ошибка вместо «оно где-то создалось».
-function assertLibraryRoot(root) {
-  if (!root) throw new PlaylistError('no-folder', 'Сначала выберите папку с музыкой.');
-}
-
-// Имя подборки становится именем папки, поэтому всё, чем Windows ломает путь,
-// заменяем пробелом. Точки в конце Windows молча отбрасывает — убираем сами.
+// Имя подборки попадает в JSON и в интерфейс. Служебные имена запрещены, чтобы
+// «Моя музыка» не превратилась в подборку с треками.
 function normalizeName(value) {
   const name = String(value || '')
     .replace(/[\\/:*?"<>|]/g, ' ')
@@ -70,17 +77,12 @@ function uniqueFileName(fileName, taken) {
   return candidate;
 }
 
-// Кладём трек в подборку жёсткой ссылкой: на диске байты остаются одни, а путь
-// появляется в обеих папках. Если ссылку сделать нельзя (другой диск, другая
-// файловая система), откатываемся на обычную копию — трек важнее экономии.
-async function placeFile(source, target) {
-  try {
-    await fs.link(source, target);
-    return 'linked';
-  } catch {
-    await fs.copyFile(source, target);
-    return 'copied';
-  }
+// Ключ трека по паре «исполнитель + название». Неизвестные (пустые) названия
+// ключа не дают: иначе разные безымянные файлы слились бы в один трек.
+function keyFor(artist, title) {
+  if (!String(artist || '').trim() || !String(title || '').trim()) return '';
+  const key = songKey(artist, title);
+  return key === '\u0000' ? '' : key;
 }
 
 class PlaylistStore {
@@ -91,40 +93,43 @@ class PlaylistStore {
     this.cache = null;
   }
 
-  get playlistsRoot() {
-    return path.join(this.libraryRoot, PLAYLISTS_DIR);
+  get myMusicDir() {
+    return path.join(this.libraryRoot, MY_MUSIC_DIR);
   }
 
   async load() {
     if (this.cache) return this.cache;
-    let editable = [...DEFAULT_EDITABLE];
+    let raw = null;
     try {
-      const raw = JSON.parse(await fs.readFile(this.configPath, 'utf8'));
-      if (Array.isArray(raw.editable)) {
-        editable = raw.editable.filter((name) => typeof name === 'string' && name.trim());
-      }
-    } catch { /* файла ещё нет — работаем со списком по умолчанию */ }
-    // Список по умолчанию описывает библиотеку автора. На чужом компьютере
-    // таких папок нет, и «в машину» на 0 треков только сбивала бы с толку:
-    // оставляем лишь подборки, которые реально существуют.
-    const existing = await this.#existingPlaylists(editable);
-    if (existing.length !== editable.length) editable = existing;
-    this.cache = { editable };
-    return this.cache;
-  }
-
-  async #existingPlaylists(names) {
-    const result = [];
-    // Папка библиотеки ещё не выбрана: относительный «Плейлисты» здесь ничего
-    // не значит, и проверять нечего.
-    if (!this.libraryRoot) return result;
-    for (const name of names) {
-      try {
-        const stat = await fs.stat(path.join(this.playlistsRoot, name));
-        if (stat.isDirectory()) result.push(name);
-      } catch { /* папки нет — подборки нет */ }
+      raw = JSON.parse(await fs.readFile(this.configPath, 'utf8'));
+    } catch { /* файла ещё нет — пустая база */ }
+    let data;
+    if (raw && typeof raw === 'object' && Array.isArray(raw.playlists)) {
+      data = {
+        version: VERSION,
+        playlists: raw.playlists
+          .filter((item) => item && typeof item.name === 'string' && item.name.trim())
+          .map((item) => ({
+            name: item.name.trim(),
+            editable: item.editable !== false,
+            trackIds: normalizeKeys(item.trackIds || []),
+          })),
+      };
+    } else if (raw && typeof raw === 'object') {
+      data = fromLegacy(raw);
+    } else {
+      data = { version: VERSION, playlists: [] };
     }
-    return result;
+    // Одно имя — одна подборка, регистр не важен.
+    const seen = new Set();
+    data.playlists = data.playlists.filter((item) => {
+      const key = item.name.toLocaleLowerCase();
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+    this.cache = data;
+    return data;
   }
 
   async save() {
@@ -136,150 +141,204 @@ class PlaylistStore {
     await fs.rename(tmp, this.configPath).catch(() => fs.writeFile(this.configPath, payload, 'utf8'));
   }
 
+  // То, что нужно библиотеке: имена, редактируемость и ключи состава.
   async state() {
-    const { editable } = await this.load();
-    return { editable: [...editable], directory: this.playlistsRoot };
+    const { playlists } = await this.load();
+    return {
+      playlists: playlists.map((item) => ({ ...item, trackIds: [...item.trackIds] })),
+    };
+  }
+
+  find(name) {
+    const wanted = String(name || '').trim().toLocaleLowerCase();
+    return this.cache?.playlists.find((item) => item.name.toLocaleLowerCase() === wanted) || null;
   }
 
   async isEditable(name) {
-    const { editable } = await this.load();
-    return editable.includes(name);
+    await this.load();
+    return Boolean(this.find(name)?.editable);
   }
 
   async requireEditable(name) {
     const clean = normalizeName(name);
-    if (!(await this.isEditable(clean))) {
-      throw new PlaylistError('readonly', `«${clean}» — чужой плейлист, менять его нельзя.`);
-    }
-    return clean;
+    await this.load();
+    const playlist = this.find(clean);
+    if (!playlist) throw new PlaylistError('missing', `Плейлиста «${clean}» больше нет.`);
+    if (!playlist.editable) throw new PlaylistError('readonly', `«${clean}» — чужой плейлист, менять его нельзя.`);
+    return playlist;
   }
 
   async create(name) {
-    assertLibraryRoot(this.libraryRoot);
     const clean = normalizeName(name);
-    const { editable } = await this.load();
-    if (editable.includes(clean)) throw new PlaylistError('exists', `Плейлист «${clean}» уже есть.`);
-    const directory = path.join(this.playlistsRoot, clean);
-    try {
-      await fs.access(directory);
-      throw new PlaylistError('exists', `Плейлист «${clean}» уже есть на диске.`);
-    } catch (error) {
-      if (error instanceof PlaylistError) throw error;
-    }
-    await fs.mkdir(directory, { recursive: true });
-    editable.push(clean);
+    await this.load();
+    if (this.find(clean)) throw new PlaylistError('exists', `Плейлист «${clean}» уже есть.`);
+    const playlist = { name: clean, editable: true, trackIds: [] };
+    this.cache.playlists.push(playlist);
     await this.save();
-    return { name: clean, editable: [...editable] };
+    return { name: clean, editable: true };
   }
 
-  async addTracks(name, filePaths, { allowExternal = false } = {}) {
-    const playlist = await this.requireEditable(name);
-    const directory = path.join(this.playlistsRoot, playlist);
-    const files = Array.isArray(filePaths) ? filePaths : [filePaths];
-    if (!files.length) return [];
+  // Переименование и удаление самой подборки: файлы музыки не трогаем.
+  async rename(oldName, newName) {
+    const playlist = await this.requireEditable(oldName);
+    const clean = normalizeName(newName);
+    const clash = this.find(clean);
+    if (clash && clash !== playlist) throw new PlaylistError('exists', `Плейлист «${clean}» уже есть.`);
+    playlist.name = clean;
+    await this.save();
+    return { name: clean };
+  }
 
+  async remove(name) {
+    const playlist = await this.requireEditable(name);
+    this.cache.playlists = this.cache.playlists.filter((item) => item !== playlist);
+    await this.save();
+    return { name: playlist.name };
+  }
+
+  // Добавление по ключам треков: ничего не копируется, файл остаётся один.
+  async addKeys(name, keys) {
+    const playlist = await this.requireEditable(name);
+    const incoming = normalizeKeys(keys);
+    const have = new Set(playlist.trackIds);
+    let added = 0;
+    for (const key of incoming) {
+      if (have.has(key)) continue;
+      have.add(key);
+      playlist.trackIds.push(key);
+      added += 1;
+    }
+    if (added) await this.save();
+    return { added, already: incoming.length - added };
+  }
+
+  // Удаление из подборки: файл на диске остаётся, трек просто перестаёт быть
+  // её частью. Если трек нужен другой подборке — там он и останется.
+  async removeKeys(name, keys) {
+    const playlist = await this.requireEditable(name);
+    const remove = new Set(normalizeKeys(keys));
+    const before = playlist.trackIds.length;
+    playlist.trackIds = playlist.trackIds.filter((key) => !remove.has(key));
+    const removed = before - playlist.trackIds.length;
+    if (removed) await this.save();
+    return { removed };
+  }
+
+  // Файлы не из библиотеки: кладём их в общую «Мою музыку» и добавляем ключ в
+  // подборку. Имя не перезаписываем, расширение проверяем.
+  async importFiles(name, filePaths, { allowExternal = false } = {}) {
+    const playlist = await this.requireEditable(name);
+    const files = (Array.isArray(filePaths) ? filePaths : [filePaths])
+      .map((filePath) => path.resolve(String(filePath || '')))
+      .filter(Boolean);
+    if (!files.length) return { added: 0, already: 0, failed: [] };
+
+    const directory = this.myMusicDir;
     await fs.mkdir(directory, { recursive: true });
     const entries = await fs.readdir(directory);
     const taken = new Set(entries.map((entry) => entry.toLocaleLowerCase()));
-    const sizes = new Map();
-    for (const entry of entries) {
-      try {
-        const stat = await fs.stat(path.join(directory, entry));
-        sizes.set(entry.toLocaleLowerCase(), stat.size);
-      } catch { /* файл исчез между чтениями — не страшно */ }
-    }
 
-    const results = [];
-    for (const filePath of files) {
-      const source = path.resolve(String(filePath || ''));
+    const keys = [];
+    const failed = [];
+    let already = 0;
+    for (const source of files) {
       const fileName = path.basename(source);
       try {
-        if (!isInside(this.libraryRoot, source) && !allowExternal) {
+        if (!allowExternal && !this.#insideLibrary(source)) {
           throw new PlaylistError('outside', 'Этот файл лежит вне библиотеки.');
         }
         if (!AUDIO_EXTENSIONS.has(path.extname(source).toLowerCase())) {
           throw new PlaylistError('type', 'Это не аудиофайл.');
         }
-        if (path.resolve(path.dirname(source)) === path.resolve(directory)) {
-          results.push({ file: fileName, state: 'already' });
-          continue;
-        }
-        const stat = await fs.stat(source);
-        // Тот же файл уже скопирован (имя и размер совпали) — второй раз не кладём.
-        const existingSize = sizes.get(fileName.toLocaleLowerCase());
-        if (existingSize !== undefined && existingSize === stat.size) {
-          results.push({ file: fileName, state: 'already' });
-          continue;
-        }
-        // Уже лежит в этой подборке под другим именем — сравниваем содержимое,
-        // а не имя: переименованная копия не должна появляться второй раз.
-        const duplicate = await this.#sameContentIn(directory, source);
-        if (duplicate) {
-          results.push({ file: duplicate, state: 'already' });
+        const parsed = parseFilename(fileName);
+        const key = keyFor(parsed.artist, parsed.title);
+        if (!key) throw new PlaylistError('key', 'Не удалось понять исполнителя и название.');
+        if (playlist.trackIds.includes(key)) { already += 1; continue; }
+        await fs.stat(source);
+        const existing = entries.find((entry) => entry.toLocaleLowerCase() === fileName.toLocaleLowerCase());
+        // Уже лежит в «Моей музыке» или этот же файл и есть источник: не копируем.
+        const samePlace = path.resolve(directory) === path.resolve(path.dirname(source));
+        if (existing || samePlace) {
+          keys.push(key);
           continue;
         }
         const target = uniqueFileName(fileName, taken);
-        const how = await placeFile(source, path.join(directory, target));
+        await fs.copyFile(source, path.join(directory, target));
         taken.add(target.toLocaleLowerCase());
-        sizes.set(target.toLocaleLowerCase(), stat.size);
-        results.push({ file: target, state: 'added', how });
+        entries.push(target);
+        keys.push(key);
       } catch (error) {
-        results.push({
+        failed.push({
           file: fileName,
-          state: 'failed',
           message: error instanceof PlaylistError ? error.message : (error?.message || String(error)),
         });
       }
     }
-    return results;
+    const result = await this.addKeys(playlist.name, keys);
+    return { added: result.added, already: already + result.already, failed };
   }
 
-  // Есть ли в папке другой файл с тем же содержимым. Размер уже должен
-  // совпасть, поэтому хеш считается только для совпавших по размеру.
-  async #sameContentIn(directory, source) {
-    let entries;
-    try {
-      entries = await fs.readdir(directory);
-    } catch {
-      return null;
-    }
-    const sourceStat = await fs.stat(source);
-    let sourceHash = null;
-    for (const entry of entries) {
-      const candidate = path.join(directory, entry);
-      let stat;
-      try {
-        stat = await fs.stat(candidate);
-      } catch {
-        continue;
-      }
-      if (!stat.isFile() || stat.size !== sourceStat.size) continue;
-      try {
-        sourceHash ||= await sha256(source);
-        if (await sha256(candidate) === sourceHash) return entry;
-      } catch { /* нечитаемый файл — просто пропускаем */ }
-    }
-    return null;
+  #insideLibrary(target) {
+    if (!this.libraryRoot) return false;
+    const relative = path.relative(path.resolve(this.libraryRoot), path.resolve(target));
+    return Boolean(relative) && !relative.startsWith('..') && !path.isAbsolute(relative);
   }
 
-  async removeTrack(name, filePath) {
-    const playlist = await this.requireEditable(name);
-    const directory = path.join(this.playlistsRoot, playlist);
-    const target = path.resolve(String(filePath || ''));
-    if (!isInside(directory, target)) {
-      throw new PlaylistError('outside', 'Этот файл не из папки плейлиста.');
+  async setEditable(names) {
+    await this.load();
+    const wanted = new Set(
+      (Array.isArray(names) ? names : [])
+        .map((name) => String(name || '').trim())
+        .filter(Boolean),
+    );
+    for (const playlist of this.cache.playlists) {
+      playlist.editable = wanted.has(playlist.name);
     }
-    await fs.rm(target, { force: true });
-    return { file: path.basename(target) };
+    await this.save();
+    return this.state();
+  }
+
+  // Помощник для миграции: создаёт запись, если её нет, и сливает ключи.
+  async ensure(name, { editable = false, keys = [] } = {}) {
+    const clean = normalizeName(name);
+    await this.load();
+    let playlist = this.find(clean);
+    if (!playlist) {
+      playlist = { name: clean, editable, trackIds: [] };
+      this.cache.playlists.push(playlist);
+    }
+    const have = new Set(playlist.trackIds);
+    for (const key of normalizeKeys(keys)) {
+      if (!have.has(key)) { have.add(key); playlist.trackIds.push(key); }
+    }
+    return playlist;
+  }
+
+  // Синхронизация подборки из ВК: состав заменяется целиком, чтобы удалённое
+  // в ВК уходило и из плеера. Свою (редактируемую) подборку так не трогаем:
+  // в ней могут быть треки, добавленные вручную.
+  async syncFromVk(name, keys) {
+    const clean = normalizeName(name);
+    await this.load();
+    let playlist = this.find(clean);
+    if (!playlist) {
+      playlist = { name: clean, editable: false, trackIds: [] };
+      this.cache.playlists.push(playlist);
+    } else if (playlist.editable) {
+      // Свою подборку только дополняем: удаление из ВК не должно стирать
+      // треки, которые человек добавил в неё вручную.
+      return this.addKeys(clean, keys);
+    }
+    playlist.trackIds = normalizeKeys(keys);
+    await this.save();
+    return { added: playlist.trackIds.length, already: 0 };
   }
 }
 
 module.exports = {
-  DEFAULT_EDITABLE,
   PlaylistError,
   PlaylistStore,
-  isInside,
+  keyFor,
   normalizeName,
-  placeFile,
   uniqueFileName,
 };

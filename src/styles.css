@@ -132,6 +132,9 @@ body.light { color-scheme:light; --bg:#edf1f7; --panel:#fff; --panel-2:#f0f3f8; 
 .inline-link{font-size:inherit;padding:0;color:var(--accent-2)}
 .modal-field{display:grid;gap:6px;margin-bottom:12px}
 .modal-field span{font-size:12px;color:var(--muted)}
+.modal-field input{width:100%;background:#ffffff08;border:1px solid var(--line);border-radius:8px;padding:9px 11px;color:var(--text);font-size:13px}
+.modal-field input:focus{outline:none;border-color:var(--accent)}
+.light .modal-field input{background:#f7f9fc}
 .modal-field textarea{width:100%;resize:vertical;min-height:72px;background:#0d121b;color:var(--text);border:1px solid var(--line);border-radius:10px;padding:11px 12px;outline:0}
 .modal-field textarea:focus{border-color:#5b8cff66;box-shadow:0 0 0 3px #5b8cff1f}
 .light .modal-field textarea{background:#f7f9fc}

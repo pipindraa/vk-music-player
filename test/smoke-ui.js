@@ -8,12 +8,14 @@ const stub = (channel, value) => ipcMain.handle(channel, async () => (typeof val
 
 const tracks = Array.from({ length: 8 }, (_, i) => ({
   id: `t${i}`,
+  key: `artist${i}\u0000song${i}`,
   filePath: `D:\\Media\\Музыка\\Моя музыка\\Artist ${i} - Song ${i}.mp3`,
   url: `file:///D:/Media/${i}.mp3`,
   fileName: `Artist ${i} - Song ${i}.mp3`,
   artist: `Artist ${i}`,
   title: `Song ${i}`,
   playlist: 'Моя музыка',
+  playlists: i === 0 ? ['вайб'] : [],
   collection: 'myMusic',
   size: 1000 + i,
   mtimeMs: 1000 + i,
@@ -24,12 +26,20 @@ stub('library:scan', {
   root: 'D:\\Media\\Музыка',
   tracks,
   uniqueTracks: tracks,
-  playlists: [{ name: 'Моя музыка', count: tracks.length, editable: false }],
+  playlists: [
+    { name: 'Моя музыка', count: tracks.length, collection: 'myMusic', editable: false },
+    { name: 'вайб', count: 1, collection: 'playlist', editable: true },
+  ],
   folderMissing: false,
 });
 stub('loudness:get', {});
 stub('app:version', '0.0.0-test');
-stub('playlists:state', { state: 'ok', editable: [], directory: '' });
+stub('playlists:state', { state: 'ok', playlists: [{ name: 'вайб', editable: true, trackIds: [] }] });
+stub('playlists:create', { state: 'ok', name: 'новый' });
+stub('playlists:rename', { state: 'ok', name: 'вайб' });
+stub('playlists:remove', { state: 'ok' });
+stub('playlists:add', { state: 'ok', added: 1, already: 0 });
+stub('playlists:remove-track', { state: 'ok', removed: 1 });
 stub('covers:get', null);
 stub('covers:playlist', null);
 stub('covers:manual', false);
@@ -123,6 +133,18 @@ app.whenReady().then(async () => {
     out.playlistMenuOpen = !document.querySelector('#playlist-menu').hidden;
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
     await sleep(100);
+
+    // 6. Своя подборка: кнопка «Изменить» открывает окно с названием.
+    document.querySelector('#playlist-nav [data-playlist="вайб"]').click();
+    await sleep(400);
+    out.editButtonVisible = !document.querySelector('#playlist-edit').hidden;
+    document.querySelector('#playlist-edit').click();
+    await sleep(200);
+    out.editDialogOpen = Boolean(document.querySelector('#edit-playlist-name'));
+    out.editDialogValue = document.querySelector('#edit-playlist-name')?.value || '';
+    document.querySelector('[data-edit-cancel]').click();
+    await sleep(100);
+    out.editDialogClosed = !document.querySelector('#edit-playlist-name');
 
     return JSON.stringify(out);
   })()`);

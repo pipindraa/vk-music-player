@@ -135,7 +135,7 @@ function searchKey(value) {
 }
 
 function searchHaystack(track) {
-  return searchKey(`${track.artist} ${track.title} ${track.playlist}`);
+  return searchKey(`${track.artist} ${track.title} ${(track.playlists || []).join(' ')}`);
 }
 
 function isHome() {
@@ -146,12 +146,14 @@ function isHome() {
 function visibleTracks() {
   if (!state.library) return [];
   let source = [];
-  if (state.playlist) source = state.library.tracks.filter((track) => track.playlist === state.playlist);
+  // Вся музыка лежит в одной библиотеке, а подборка — это список ключей в
+  // базе. Поэтому трек подборки ищется по составу, а не по папке.
+  if (state.playlist) source = uniqueTracks().filter((track) => trackInPlaylist(track, state.playlist));
   else if (state.artist) source = uniqueTracks().filter((track) => track.artist === state.artist);
-  else if (state.view === 'recent') source = state.recent.map((id) => state.library.tracks.find((track) => track.id === id)).filter(Boolean);
-  else if (state.view === 'favorites') source = uniqueTracks().filter((track) => state.favorites.has(track.id));
+  else if (state.view === 'recent') source = state.recent.map((ref) => findByRef(ref)).filter(Boolean);
+  else if (state.view === 'favorites') source = uniqueTracks().filter((track) => state.favorites.has(trackRef(track)));
   else if (state.view === 'home') source = uniqueTracks();
-  else source = state.library.tracks.filter((track) => track.collection === 'myMusic');
+  else source = uniqueTracks();
   const query = state.search.trim().toLocaleLowerCase();
   if (query) {
     const needle = searchKey(query);
@@ -258,10 +260,11 @@ function updateHeader(tracks) {
   // Пополнять можно только свои подборки. У чужой кнопка добавления спрятана,
   // чтобы не обещать того, что плеер не станет делать.
   const addButton = $('#playlist-add');
-  if (addButton) {
-    const editable = state.playlist ? Boolean(playlistInfo(state.playlist)?.editable) : false;
-    addButton.hidden = !editable;
-  }
+  const editButton = $('#playlist-edit');
+  const mine = state.playlist ? Boolean(playlistInfo(state.playlist)?.editable) : false;
+  if (addButton) addButton.hidden = !mine;
+  // Переименовать и удалить можно только свою подборку: чужая — это состав ВК.
+  if (editButton) editButton.hidden = !mine;
   $('#clear-search').hidden = !state.search;
   // Селектор всегда показывает фактическую сортировку.
   const select = $('#sort-select');
@@ -323,10 +326,20 @@ function openArtist(name) {
   document.querySelector('.content')?.scrollTo({ top: 0 });
 }
 
-// «Моя музыка» приходит из сканера как плейлист, если её папка непуста, но
-// это отдельный раздел меню, а не подборка: на главной и в сайдбаре её нет.
+// «Моя музыка» приходит из сканера как раздел, но в списке подборок ей быть
+// незачем: она открывается из левого меню.
 function realPlaylists() {
   return (state.library?.playlists || []).filter((playlist) => playlist.name !== 'Моя музыка');
+}
+
+// Состоит ли трек в подборке. Состав хранится в базе по ключу трека, поэтому
+// проверка не зависит от того, в какой папке лежит файл.
+function trackInPlaylist(track, name) {
+  if (!track) return false;
+  if (Array.isArray(track.playlists) && track.playlists.includes(name)) return true;
+  return (state.library?.tracks || []).some(
+    (item) => item.key === track.key && (item.playlists || []).includes(name),
+  );
 }
 
 // Главная как в ВК: плитки плейлистов и музыканты. Музыканты считаются по
@@ -426,7 +439,7 @@ function queuePlaylistCovers() {
     const key = `playlist\u0000${playlist.name}`;
     if (state.covers.has(key) || state.coverMisses?.has(key)) continue;
     if (state.coverQueue.some((item) => item.playlistKey === key)) continue;
-    const tracks = state.library.tracks.filter((item) => item.playlist === playlist.name);
+    const tracks = state.library.tracks.filter((item) => trackInPlaylist(item, playlist.name));
     if (!tracks.length) continue;
     // Сначала тот трек, чья обложка уже загружена в этой сессии и свободна.
     const used = usedPlaylistCovers(key);
@@ -560,8 +573,8 @@ function appendTracksChunk() {
     <div class="track-row ${state.current?.id === track.id ? 'playing' : ''}" data-track-id="${track.id}">
       <button class="row-play" data-play="${track.id}" title="Слушать">${state.current?.id === track.id && !audio.paused ? '❚❚' : '▶'}</button>
       <div class="track-main">${artMarkup(track)}<div class="track-text"><span class="track-title">${escapeHtml(track.title)}</span><span class="track-artist">${escapeHtml(track.artist)}</span></div></div>
-      <span class="track-playlist">${escapeHtml(track.playlist)}</span>
-      <div class="track-actions"><button data-add-track="${track.id}" title="Добавить в плейлист">＋</button><button data-favorite="${track.id}" title="В любимые">${state.favorites.has(track.id) ? '♥' : '♡'}</button></div>
+      <span class="track-playlist">${escapeHtml((track.playlists || []).join(', '))}</span>
+      <div class="track-actions"><button data-add-track="${track.id}" title="Добавить в плейлист">＋</button><button data-favorite="${track.id}" title="В любимые">${state.favorites.has(trackRef(track)) ? '♥' : '♡'}</button></div>
     </div>`).join('');
   list.insertAdjacentHTML('beforeend', html);
   state.renderedCount = from + slice.length;
@@ -637,6 +650,43 @@ function syncNavState() {
 }
 
 function findTrack(id) { return state.library?.tracks.find((track) => track.id === id) || state.library?.uniqueTracks.find((track) => track.id === id); }
+
+// Ссылка на трек для «истории» и «любимых». Идентификатор файла зависит от
+// пути, а ключ — от исполнителя и названия, поэтому после переноса файлов в
+// общую папку история и любимые не теряются.
+function trackRef(track) {
+  return track?.key || track?.id || '';
+}
+
+function findByRef(ref) {
+  if (!ref) return null;
+  return uniqueTracks().find((track) => trackRef(track) === ref)
+    || state.library?.tracks.find((track) => trackRef(track) === ref)
+    || null;
+}
+
+// Старые записи хранили id файлов. После первого сканирования переводим их в
+// ключи, чтобы они пережили миграцию библиотеки.
+function migrateRefs() {
+  if (!state.library) return;
+  const toKey = (ref) => {
+    const byKey = findByRef(ref);
+    if (byKey) return trackRef(byKey);
+    const byId = state.library.tracks.find((track) => track.id === ref);
+    return byId ? trackRef(byId) : ref;
+  };
+  const recent = [...new Set(state.recent.map(toKey))];
+  const favorites = new Set([...state.favorites].map(toKey));
+  const changed = recent.join('\u0000') !== state.recent.join('\u0000')
+    || favorites.size !== state.favorites.size
+    || [...favorites].some((ref) => !state.favorites.has(ref));
+  state.recent = recent;
+  state.favorites = favorites;
+  if (changed) {
+    localStorage.setItem('recentTracks', JSON.stringify(recent));
+    localStorage.setItem('favoriteTracks', JSON.stringify([...favorites]));
+  }
+}
 
 // ---- Обложки ---------------------------------------------------------------
 
@@ -1024,7 +1074,7 @@ function startTrack(track) {
   audio.src = track.url;
   applyGain(track, true);
   audio.play().catch(() => {});
-  state.recent = [track.id, ...state.recent.filter((recentId) => recentId !== track.id)].slice(0, 30);
+  state.recent = [trackRef(track), ...state.recent.filter((recentRef) => recentRef !== trackRef(track))].slice(0, 30);
   localStorage.setItem('recentTracks', JSON.stringify(state.recent));
   $('#current-title').textContent = track.title;
   $('#current-artist').textContent = track.artist;
@@ -1097,10 +1147,12 @@ function setShuffle(enabled, { silent = false } = {}) {
 }
 
 function toggleFavorite(id) {
-  if (state.favorites.has(id)) state.favorites.delete(id); else state.favorites.add(id);
+  const track = findTrack(id);
+  const ref = trackRef(track) || id;
+  if (state.favorites.has(ref)) state.favorites.delete(ref); else state.favorites.add(ref);
   localStorage.setItem('favoriteTracks', JSON.stringify([...state.favorites]));
   // Обновляем только сердечко: полная перерисовка списка тут не нужна.
-  const isFavorite = state.favorites.has(id);
+  const isFavorite = state.favorites.has(ref);
   document.querySelectorAll(`[data-favorite="${id}"]`).forEach((button) => { button.textContent = isFavorite ? '♥' : '♡'; });
   if (state.view === 'favorites') renderTracks();
 }
@@ -1163,6 +1215,7 @@ async function loadLibrary(libraryPath, options = {}) {
   try {
     state.library = await window.musicAPI.scanLibrary(libraryPath);
     $('#library-path').textContent = state.library.root || 'Папка не выбрана';
+    migrateRefs();
     if (state.library.folderMissing) {
       // На главной пустые полки ничего не объясняют, а кнопка выбора папки
       // спрятана внизу слева. Первый запуск открываем на «Моей музыке», где
@@ -1926,18 +1979,12 @@ async function initVk() {
 
 // ---- Плейлисты: быстрое добавление «как в ВК» --------------------------------
 
-// Один и тот же трек в разных папках — это копии с одинаковым исполнителем и
-// названием. По этой паре и понимаем, лежит ли трек уже в подборке.
-function trackIdentity(track) {
-  return searchKey(`${track.artist}\u0000${track.title}`);
-}
-
+// Трек в подборке — это запись в базе, а не копия файла. Поэтому добавление и
+// удаление оперируют ключом трека, а файл на диске не трогается.
 function playlistMember(playlistName, track) {
   if (!track) return null;
-  const identity = trackIdentity(track);
-  return (state.library?.tracks || []).find(
-    (item) => item.playlist === playlistName && trackIdentity(item) === identity,
-  ) || null;
+  if (!trackInPlaylist(track, playlistName)) return null;
+  return track;
 }
 
 // Маленькое меню у кнопки «＋»: список только своих подборок, как в ВК.
@@ -2032,13 +2079,20 @@ async function togglePlaylistMembership(name) {
   const status = $('#playlist-menu-status');
   const track = findTrack(state.playlistMenu.trackId);
   if (!track) return;
+  // У трека без исполнителя и названия нет ключа, по которому его можно
+  // запомнить в подборке. Лучше сказать это прямо, чем сделать вид, что добавили.
+  if (!track.key || track.key === '\u0000') {
+    status.className = 'menu-status error';
+    status.textContent = 'У этого файла нет исполнителя и названия — в плейлист его не записать.';
+    return;
+  }
   const member = playlistMember(name, track);
   status.className = 'menu-status';
   status.textContent = member ? 'Убираю из плейлиста…' : 'Добавляю в плейлист…';
   try {
     const result = member
-      ? await window.musicAPI.removeFromPlaylist(name, member.filePath)
-      : await window.musicAPI.addToPlaylist(name, [track.filePath]);
+      ? await window.musicAPI.removeFromPlaylist(name, [track.key])
+      : await window.musicAPI.addToPlaylist(name, [track.key]);
     if (result?.state !== 'ok') {
       status.className = 'menu-status error';
       status.textContent = result?.message || 'Не получилось.';
@@ -2107,7 +2161,7 @@ async function submitMenuNewPlaylist() {
   // Новый плейлист сразу получает трек — как «Создать плейлист» в ВК.
   if (state.playlistMenu) {
     const track = findTrack(state.playlistMenu.trackId);
-    if (track) await window.musicAPI.addToPlaylist(result.name, [track.filePath]);
+    if (track) await window.musicAPI.addToPlaylist(result.name, [track.key]);
     await loadLibrary({ keepModal: true, keepMenu: true });
     renderPlaylistMenu();
   }
@@ -2137,8 +2191,8 @@ function renderTargetPicker() {
   if (nameNode) nameNode.textContent = current ? current.name : (editable.length ? 'Выберите плейлист' : 'Своих плейлистов пока нет');
   if (metaNode) {
     metaNode.textContent = current
-      ? `${current.count} ${pluralTracks(current.count)} · копия файла`
-      : (editable.length ? 'Куда скопировать выбранные треки' : 'Создайте первый плейлист');
+      ? `${current.count} ${pluralTracks(current.count)} · без копий файлов`
+      : (editable.length ? 'Куда добавить выбранные треки' : 'Создайте первый плейлист');
   }
   const button = $('#playlist-target-button');
   if (button) button.classList.toggle('is-empty', !current);
@@ -2202,7 +2256,7 @@ function openPlaylistModal(options = {}) {
   status.className = 'modal-status';
   const nameRow = $('#playlist-new-row');
   if (nameRow) nameRow.hidden = true;
-  $('#playlist-modal-text').textContent = 'Отметьте треки и выберите свой плейлист. Файл копируется: оригинал остаётся на месте.';
+  $('#playlist-modal-text').textContent = 'Отметьте треки и выберите свой плейлист. Файл не копируется: трек просто попадает в подборку.';
   modal.hidden = false;
   if (options.newPlaylist || !editable.length) {
     createPlaylistPrompt();
@@ -2261,15 +2315,15 @@ function renderPlaylistPicks(reset = true) {
     return;
   }
   const html = slice.map((track) => {
-    // Трек, который уже лежит в этом плейлисте, отмечать незачем: копия не нужна.
-    const inTarget = track.playlist === targetName;
+    // Трек, который уже в этом плейлисте, отмечать незачем: он там уже есть.
+    const inTarget = trackInPlaylist(track, targetName);
     if (inTarget) state.pick.selected.delete(track.id);
     return `
       <label class="pick-row ${inTarget ? 'pick-locked' : ''} ${state.pick.selected.has(track.id) ? 'picked' : ''}">
         <input type="checkbox" data-pick="${track.id}" ${inTarget ? 'disabled' : ''} ${state.pick.selected.has(track.id) ? 'checked' : ''}>
         ${artMarkup(track, 'mini-art small', { editable: false })}
         <span class="pick-text"><b>${escapeHtml(track.title)}</b><i>${escapeHtml(track.artist)}</i></span>
-        <span class="pick-where">${inTarget ? 'уже здесь' : escapeHtml(track.playlist)}</span>
+        <span class="pick-where">${inTarget ? 'уже здесь' : escapeHtml((track.playlists || []).join(', '))}</span>
       </label>`;
   }).join('');
   list.insertAdjacentHTML('beforeend', html);
@@ -2300,11 +2354,20 @@ async function confirmAddToPlaylist() {
   const target = state.pick.target;
   const tracks = [...state.pick.selected].map((id) => findTrack(id)).filter(Boolean);
   if (!tracks.length) return;
+  // Треки без исполнителя и названия не имеют ключа: их нельзя записать в
+  // подборку. Говорим об этом, а не молча теряем выбранное.
+  const keys = tracks.map((track) => track.key).filter((key) => key && key !== '\u0000');
+  const skipped = tracks.length - keys.length;
+  if (!keys.length) {
+    status.className = 'modal-status error';
+    status.textContent = 'У выбранных файлов нет исполнителя и названия — их нельзя записать в плейлист.';
+    return;
+  }
   button.disabled = true;
   status.className = 'modal-status';
   status.textContent = 'Добавляю в плейлист…';
   try {
-    const result = await window.musicAPI.addToPlaylist(target, tracks.map((track) => track.filePath));
+    const result = await window.musicAPI.addToPlaylist(target, keys);
     if (result?.state === 'error') {
       status.className = 'modal-status error';
       status.textContent = result.message;
@@ -2313,7 +2376,7 @@ async function confirmAddToPlaylist() {
     const parts = [];
     if (result.added) parts.push(`добавлено ${result.added}`);
     if (result.already) parts.push(`уже было ${result.already}`);
-    if (result.failed?.length) parts.push(`не вышло ${result.failed.length}`);
+    if (skipped) parts.push(`пропущено ${skipped}`);
     status.className = result.failed?.length ? 'modal-status error' : 'modal-status ok';
     status.textContent = parts.length ? `Готово: ${parts.join(', ')}` : 'Ничего не изменилось';
     if (result.failed?.length) status.textContent += ` — ${result.failed[0].message}`;
@@ -2356,10 +2419,10 @@ function switchPlaylistTarget(name) {
   if (!state.pick) return;
   state.pick.target = name;
   closeTargetList();
-  // Треки, которые уже лежат в этом плейлисте, второй раз не выбираем.
+  // Треки, которые уже есть в этом плейлисте, второй раз не выбираем.
   for (const id of [...state.pick.selected]) {
     const track = findTrack(id);
-    if (track && track.playlist === name) state.pick.selected.delete(id);
+    if (track && trackInPlaylist(track, name)) state.pick.selected.delete(id);
   }
   renderPlaylistPicks();
 }
@@ -2405,8 +2468,92 @@ async function submitNewPlaylist() {
   status.textContent = `Плейлист «${result.name}» создан.`;
 }
 
+// Переименование и удаление своей подборки. Файлы музыки не трогаются: подборка
+// — это только список ключей в базе, поэтому «удалить» значит забыть состав.
+function editPlaylistDialog(name) {
+  return new Promise((resolve) => {
+    const backdrop = document.createElement('div');
+    backdrop.className = 'modal-backdrop';
+    backdrop.innerHTML = `
+      <div class="modal-card" role="dialog" aria-modal="true">
+        <div class="modal-head">
+          <div><div class="eyebrow">МОЙ ПЛЕЙЛИСТ</div><h2>Изменить плейлист</h2></div>
+          <button class="icon-button" data-edit-cancel title="Закрыть">×</button>
+        </div>
+        <label class="modal-field">
+          <span>Название</span>
+          <input id="edit-playlist-name" type="text" maxlength="60" value="${escapeHtml(name)}" autocomplete="off">
+        </label>
+        <div class="modal-status" id="edit-playlist-status"></div>
+        <div class="modal-actions">
+          <button class="secondary-button" data-edit-delete>Удалить плейлист</button>
+          <div class="modal-actions-right">
+            <button class="secondary-button" data-edit-cancel>Отмена</button>
+            <button class="primary-button" data-edit-save>Сохранить</button>
+          </div>
+        </div>
+      </div>`;
+    const close = (value) => {
+      backdrop.remove();
+      document.removeEventListener('keydown', onKey);
+      resolve(value);
+    };
+    function onKey(event) {
+      if (event.key === 'Escape') close(null);
+      if (event.key === 'Enter' && event.target?.id === 'edit-playlist-name') close({ action: 'rename', name: backdrop.querySelector('#edit-playlist-name').value });
+    }
+    backdrop.addEventListener('click', (event) => {
+      if (event.target === backdrop || event.target.closest('[data-edit-cancel]')) { close(null); return; }
+      if (event.target.closest('[data-edit-save]')) {
+        close({ action: 'rename', name: backdrop.querySelector('#edit-playlist-name').value });
+        return;
+      }
+      if (event.target.closest('[data-edit-delete]')) close({ action: 'delete' });
+    });
+    document.addEventListener('keydown', onKey);
+    document.body.appendChild(backdrop);
+    const input = backdrop.querySelector('#edit-playlist-name');
+    input?.focus();
+    input?.select();
+  });
+}
+
+async function editCurrentPlaylist() {
+  const name = state.playlist;
+  if (!name || !playlistInfo(name)?.editable) return;
+  const choice = await editPlaylistDialog(name);
+  if (!choice) return;
+  if (choice.action === 'delete') {
+    const ok = await confirmDialog({
+      title: `Удалить «${name}»?`,
+      text: 'Треки останутся в «Моей музыке». Пропадёт только сам список.',
+      confirm: 'Удалить',
+    });
+    if (!ok) return;
+    const result = await window.musicAPI.removePlaylist(name);
+    if (result?.state !== 'ok') {
+      await confirmDialog({ title: 'Не получилось', text: result?.message || 'Ошибка.', cancel: 'Закрыть', confirm: 'Ок' });
+      return;
+    }
+    state.playlist = null;
+    state.view = 'home';
+    await loadLibrary();
+    return;
+  }
+  const next = String(choice.name || '').trim();
+  if (!next || next === name) return;
+  const result = await window.musicAPI.renamePlaylist(name, next);
+  if (result?.state !== 'ok') {
+    await confirmDialog({ title: 'Не получилось', text: result?.message || 'Ошибка.', cancel: 'Закрыть', confirm: 'Ок' });
+    return;
+  }
+  state.playlist = result.name;
+  await loadLibrary();
+}
+
 function bindPlaylistEvents() {
   $('#playlist-add')?.addEventListener('click', () => openPlaylistModal());
+  $('#playlist-edit')?.addEventListener('click', editCurrentPlaylist);
   $('#playlist-create')?.addEventListener('click', createPlaylistPrompt);
   $('#playlist-new-inline')?.addEventListener('click', createPlaylistPrompt);
   $('#playlist-new-confirm')?.addEventListener('click', submitNewPlaylist);

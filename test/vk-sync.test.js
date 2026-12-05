@@ -197,7 +197,7 @@ test('папка подборки: запрещённые Windows символы
   assert.equal(sync.folderForPlaylist(''), 'Без названия');
 });
 
-test('синхронизация подборок: своя папка и своя память', async () => {
+test('синхронизация подборок: файлы в «Моей музыке», память подборки отдельная', async () => {
   const { root, library, userData } = await makeWorkspace(['A - One.mp3']);
   try {
     const sync = makeSync(library, userData, [
@@ -220,8 +220,12 @@ test('синхронизация подборок: своя папка и сво
     assert.equal(entry.downloaded, 1);
     assert.equal(entry.noUrl, 1);
 
-    const folder = path.join(library, 'Плейлисты', 'чоткая музыка');
-    assert.deepEqual((await fs.readdir(folder)).sort(), ['X - Hit.mp3']);
+    // Отдельной папки подборки больше нет: файл лёг в общую «Мою музыку».
+    await assert.rejects(() => fs.stat(path.join(library, 'Плейлисты', 'чоткая музыка')));
+    assert.deepEqual((await fs.readdir(path.join(library, 'Моя музыка'))).sort(), ['A - One.mp3', 'X - Hit.mp3']);
+    // Ключи подборки считаются из записей ВК, включая архивные без ссылки:
+    // в подборке они числятся, просто скачать их нечего.
+    assert.deepEqual(entry.keys.sort(), ['x\u0000hit', 'y\u0000miss']);
 
     // Память подборки отдельная: «Моя музыка» её не видит.
     const state = await sync.loadState();
@@ -235,12 +239,12 @@ test('синхронизация подборок: своя папка и сво
   }
 });
 
-test('подборка удаляет только файлы, скачанные плеером', async () => {
+test('пропавший из подборки ВК трек не удаляет общий файл', async () => {
   const { root, library, userData } = await makeWorkspace([]);
   try {
-    const folder = path.join(library, 'Плейлисты', 'вайб');
-    await fs.mkdir(folder, { recursive: true });
+    const folder = path.join(library, 'Моя музыка');
     await fs.writeFile(path.join(folder, 'Manual - Keep.mp3'), 'mine');
+    // Этот файл качал плеер для подборки, но ВК его из подборки убрал.
     await fs.writeFile(path.join(folder, 'Gone - Track.mp3'), 'downloaded');
 
     const sync = makeSync(library, userData, []);
@@ -254,9 +258,9 @@ test('подборка удаляет только файлы, скачанны�
 
     const summary = await sync.run('token', { ownerId: 1 });
     assert.equal(summary.playlists[0].present, 1);
-    assert.equal(summary.playlists[0].removed, 1);
-    // Скачанный плеером исчезнувшего из ВК трека больше нет, ручной файл на месте.
-    assert.deepEqual((await fs.readdir(folder)).sort(), ['Manual - Keep.mp3']);
+    // В общей папке удалять нельзя: файл может быть нужен «Моей музыке».
+    assert.equal(summary.playlists[0].removed, 0);
+    assert.deepEqual((await fs.readdir(folder)).sort(), ['Gone - Track.mp3', 'Manual - Keep.mp3']);
     const after = await sync.loadState();
     assert.deepEqual(after.playlists['вайб'], { files: { '1_100': 'Manual - Keep.mp3' }, managed: [] });
   } finally {

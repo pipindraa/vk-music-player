@@ -190,8 +190,9 @@ function normalizeLibraryRoot(root) {
 }
 
 function createSync(libraryRoot) {
+  const root = normalizeLibraryRoot(libraryRoot);
   vkSync = new VkSync({
-    libraryRoot: normalizeLibraryRoot(libraryRoot),
+    libraryRoot: root,
     userDataDir: app.getPath('userData'),
     coverCache,
     onEvent: (payload) => {
@@ -201,6 +202,33 @@ function createSync(libraryRoot) {
     },
   });
   return vkSync;
+}
+
+// Состав подборки ВК -> ключи треков. Ключи уже посчитаны синхронизацией из
+// самих записей ВК, поэтому подборка совпадёт с файлами даже там, где имя
+// файла при скачивании отличалось от названия записи.
+async function rememberVkPlaylists(summary) {
+  if (!Array.isArray(summary?.playlists)) return;
+  const settings = await readSettings();
+  if (!normalizeLibraryRoot(settings.libraryPath)) return;
+  const store = playlistsFor(settings.libraryPath);
+  for (const entry of summary.playlists) {
+    // Имя в базе — то же, что ключ памяти синхронизации (`folder`). Иначе
+    // подборка «Loli in early 20s / Rory in early 20s» заводилась бы второй
+    // записью рядом с уже существующей, где «/» заменён на «_».
+    const name = entry?.folder || entry?.title;
+    if (!name || !Array.isArray(entry.keys)) continue;
+    try {
+      if (entry.complete) await store.syncFromVk(name, entry.keys);
+      else if (entry.keys.length) await store.ensure(name, { editable: false, keys: entry.keys });
+    } catch (error) {
+      // Служебное имя («Моя музыка») или слишком длинное: подборку не заводим,
+      // но остальные подборки и сама синхронизация должны пройти.
+      summary.playlistError = summary.playlistError
+        || `Подборка «${name}» не сохранена: ${error?.message || error}`;
+    }
+  }
+  await store.save();
 }
 
 async function runVkSync(options = {}) {
@@ -239,6 +267,12 @@ async function runVkSync(options = {}) {
         if (!fresh.ok) throw error;
         token = fresh.token;
         summary = await sync.run(token, { ...options, ownerId: fresh.userId || ownerId });
+      }
+      // Подборки ВК теперь не копия папок, а состав в базе плеера.
+      try {
+        await rememberVkPlaylists(summary);
+      } catch (error) {
+        summary.playlistError = summary.playlistError || (error?.message || String(error));
       }
       await saveSettings({
         ...settings,
@@ -360,7 +394,7 @@ ipcMain.handle('settings:get', async () => {
 // Пустая библиотека для папки, которой нет. Это обычное состояние на новом
 // компьютере: путь по умолчанию (D:\Media\Музыка) существует только у автора.
 // Без этого плеер при первом запуске показывал ENOENT вместо «выберите папку».
-function emptyLibrary(root, editable = []) {
+function emptyLibrary(root, playlists = []) {
   return {
     root,
     folderMissing: true,
@@ -368,31 +402,36 @@ function emptyLibrary(root, editable = []) {
     tracks: [],
     uniqueTracks: [],
     hasVkOrder: false,
-    playlists: editable.map((name) => ({
-      name,
-      count: 0,
-      collection: 'playlist',
-      editable: true,
-    })).sort((a, b) => a.name.localeCompare(b.name, 'ru')),
+    playlists: [
+      { name: 'Моя музыка', count: 0, collection: 'myMusic', editable: false },
+      ...playlists
+        .filter((item) => item?.name)
+        .map((item) => ({
+          name: item.name,
+          count: 0,
+          collection: 'playlist',
+          editable: item.editable !== false,
+        })),
+    ],
   };
 }
 
 // Скан библиотеки с запасным путём: папки может ещё не быть. Ловим только
 // «нет каталога», остальные ошибки (права, битый диск) должны быть видны.
-async function scanLibrarySafe(libraryPath, editablePlaylists) {
+async function scanLibrarySafe(libraryPath, playlists) {
   // Пустой путь — папка ещё не выбрана. path.resolve('') дал бы рабочий каталог
   // процесса, и плеер показал бы файлы из папки установки.
-  if (!libraryPath) return emptyLibrary('', editablePlaylists);
+  if (!libraryPath) return emptyLibrary('', playlists);
   try {
     return await scanLibrary(libraryPath, {
       // Порядок из синхронизации главнее дампа: он снят с живого ВК.
       // Файл локальный, поэтому подключаем его всегда — без входа в ВК он тоже нужен.
       orderPaths: [path.join(app.getPath('userData'), 'vk-order.json')],
-      editablePlaylists,
+      playlists,
     });
   } catch (error) {
     if (error?.code !== 'ENOENT' && error?.code !== 'ENOTDIR') throw error;
-    return emptyLibrary(libraryPath, editablePlaylists);
+    return emptyLibrary(libraryPath, playlists);
   }
 }
 
@@ -402,7 +441,7 @@ ipcMain.handle('library:scan', async (_event, requestedPath) => {
   const playlists = playlistsFor(libraryPath);
   const stored = await playlists.load();
   // Путь запомнили, но папки ещё нет: это не ошибка, а первый запуск.
-  const result = await scanLibrarySafe(libraryPath, stored.editable);
+  const result = await scanLibrarySafe(libraryPath, stored.playlists);
   await saveSettings({ ...settings, libraryPath });
   if (vkSync) vkSync.libraryRoot = libraryPath;
   libraryScanCache = { at: Date.now(), path: libraryPath, library: result };
@@ -489,7 +528,8 @@ ipcMain.handle('vk:sync-preview', async () => {
       return { state: 'no-folder', message: 'Сначала выберите папку с музыкой.' };
     }
     const sync = createSync(settings.libraryPath);
-    const plan = await sync.plan(token);    return {
+    const plan = await sync.plan(token);
+    return {
       state: 'ok',
       total: plan.records.length,
       present: plan.present.length,
@@ -596,7 +636,9 @@ ipcMain.handle('covers:playlist', async (_event, playlistName) => {
   let tracks = [];
   try {
     const library = await scannedLibrary();
-    tracks = (library.tracks || []).filter((track) => track.playlist === playlistName);
+    tracks = (library.tracks || []).filter(
+      (track) => (track.playlists || []).includes(playlistName) || track.playlist === playlistName,
+    );
   } catch {
     return null;
   }
@@ -623,7 +665,7 @@ async function scannedLibrary() {
     && Date.now() - libraryScanCache.at < 120_000;
   if (fresh) return libraryScanCache.library;
   const stored = await playlistsFor(libraryPath).load();
-  const library = await scanLibrarySafe(libraryPath, stored.editable);
+  const library = await scanLibrarySafe(libraryPath, stored.playlists);
   libraryScanCache = { at: Date.now(), path: libraryPath, library };
   return library;
 }
@@ -700,13 +742,14 @@ ipcMain.handle('playlists:state', async () => {
 // Список подборок, которые пользователь разрешил менять, — после пересканирования
 // библиотека сама пометит их как редактируемые.
 ipcMain.handle('playlists:editable', async (_event, names) => {
-  const store = await currentPlaylistStore();
-  const wanted = Array.isArray(names) ? names.filter((name) => typeof name === 'string' && name.trim()) : [];
-  const state = await store.load();
-  state.editable = [...new Set(wanted.map((name) => String(name).trim()))];
-  await store.save();
-  libraryScanCache = { at: 0, path: '', library: null };
-  return { state: 'ok', editable: [...state.editable] };
+  try {
+    const store = await currentPlaylistStore();
+    const result = await store.setEditable(names);
+    libraryScanCache = { at: 0, path: '', library: null };
+    return { state: 'ok', ...result };
+  } catch (error) {
+    return playlistFailure(error);
+  }
 });
 
 ipcMain.handle('playlists:create', async (_event, name) => {
@@ -719,29 +762,39 @@ ipcMain.handle('playlists:create', async (_event, name) => {
   }
 });
 
-// Добавление копирует файл: оригинал в «Моей музыке» или в чужой подборке
-// остаётся нетронутым, а в плейлисте появляется полноценная своя копия.
-ipcMain.handle('playlists:add', async (_event, name, filePaths) => {
+ipcMain.handle('playlists:rename', async (_event, oldName, newName) => {
   try {
-    const results = await (await currentPlaylistStore()).addTracks(name, filePaths);
-    if (results.some((item) => item.state === 'added')) {
-      libraryScanCache = { at: 0, path: '', library: null };
-    }
-    return {
-      state: results.some((item) => item.state === 'failed') ? 'partial' : 'ok',
-      added: results.filter((item) => item.state === 'added').length,
-      already: results.filter((item) => item.state === 'already').length,
-      failed: results.filter((item) => item.state === 'failed'),
-      results,
-    };
+    const result = await (await currentPlaylistStore()).rename(oldName, newName);
+    libraryScanCache = { at: 0, path: '', library: null };
+    return { state: 'ok', ...result };
+  } catch (error) {
+    return playlistFailure(error);
+  }
+});
+
+ipcMain.handle('playlists:remove', async (_event, name) => {
+  try {
+    const result = await (await currentPlaylistStore()).remove(name);
+    libraryScanCache = { at: 0, path: '', library: null };
+    return { state: 'ok', ...result };
+  } catch (error) {
+    return playlistFailure(error);
+  }
+});
+
+// Добавление — только запись ключа в базу: файл музыки остаётся один.
+ipcMain.handle('playlists:add', async (_event, name, keys) => {
+  try {
+    const result = await (await currentPlaylistStore()).addKeys(name, keys);
+    if (result.added) libraryScanCache = { at: 0, path: '', library: null };
+    return { state: 'ok', ...result };
   } catch (error) {
     return playlistFailure(error);
   }
 });
 
 // Треки не из библиотеки: пользователь выбирает файлы сам в системном окне,
-// плеер копирует их в плейлист. Пути приходят из диалога, а не от страницы,
-// поэтому в файловую систему за пределами выбора ничего не попадает.
+// плеер кладёт их в общую «Мою музыку» и записывает в подборку.
 ipcMain.handle('playlists:pick-files', async () => {
   const result = await dialog.showOpenDialog(mainWindow, {
     title: 'Выберите аудиофайлы',
@@ -754,24 +807,22 @@ ipcMain.handle('playlists:pick-files', async () => {
 ipcMain.handle('playlists:add-files', async (_event, name, filePaths) => {
   try {
     const store = await currentPlaylistStore();
-    const results = await store.addTracks(name, filePaths, { allowExternal: true });
-    if (results.some((item) => item.state === 'added')) {
-      libraryScanCache = { at: 0, path: '', library: null };
-    }
+    const result = await store.importFiles(name, filePaths, { allowExternal: true });
+    if (result.added) libraryScanCache = { at: 0, path: '', library: null };
     return {
-      state: results.some((item) => item.state === 'failed') ? 'partial' : 'ok',
-      added: results.filter((item) => item.state === 'added').length,
-      already: results.filter((item) => item.state === 'already').length,
-      failed: results.filter((item) => item.state === 'failed'),
+      state: result.failed.length ? 'partial' : 'ok',
+      added: result.added,
+      already: result.already,
+      failed: result.failed,
     };
   } catch (error) {
     return playlistFailure(error);
   }
 });
 
-ipcMain.handle('playlists:remove-track', async (_event, name, filePath) => {
+ipcMain.handle('playlists:remove-track', async (_event, name, keys) => {
   try {
-    const result = await (await currentPlaylistStore()).removeTrack(name, filePath);
+    const result = await (await currentPlaylistStore()).removeKeys(name, keys);
     libraryScanCache = { at: 0, path: '', library: null };
     return { state: 'ok', ...result };
   } catch (error) {

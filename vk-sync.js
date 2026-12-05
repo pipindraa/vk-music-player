@@ -8,7 +8,7 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { audioFilesIn, relink, sha256 } = require('./dedupe');
-const { stripJunk, partKey, cleanTitle } = require('./clean-names');
+const { stripJunk, partKey, cleanTitle, songKey } = require('./clean-names');
 
 const API_VERSION = '5.199';
 const API_URL = 'https://api.vk.com/method/';
@@ -119,6 +119,14 @@ function safeFileName(artist, title) {
 // Ключ «этот же трек» — без учёта регистра, знаков и служебных приписок.
 function trackKey(artist, title) {
   return partKey(stripJunk(artist) || '') + '\u0000' + partKey(stripJunk(title) || '');
+}
+
+// Ключ трека для базы подборок: тот же, что у сканера библиотеки. Считается
+// из записи ВК, поэтому подборка совпадает с файлом на диске независимо от
+// того, как файл назвался при скачивании.
+function keyOf(artist, title) {
+  const key = songKey(artist || '', title || '');
+  return key === '\u0000' ? '' : key;
 }
 
 function audioId(audio) {
@@ -528,7 +536,10 @@ class VkSync {
   // Скачивание одной папки: «Моя музыка» или подборка. Общая часть вынесена
   // сюда, чтобы обе синхронизации вели себя одинаково — имена, память о файлах,
   // удаление только своего, самопроверка.
-  async #syncFolder({ records, directory, remembered, managed, pending = null, downloadFiles, coverLimit, label, summary }) {
+  //
+  // shared=true означает, что папка общая с библиотекой: удалять из неё файлы
+  // по составу подборки нельзя, иначе трек пропал бы из «Моей музыки».
+  async #syncFolder({ records, directory, remembered, managed, pending = null, downloadFiles, coverLimit, label, summary, shared = false }) {
     const local = {
       records: sortByDate(records),
       present: [],
@@ -682,13 +693,16 @@ class VkSync {
 
     // Удалённые в ВК убираем только если файл скачал сам плеер. Файл, на
     // который ссылается другая живая запись (дубль), не трогаем никогда.
+    //
+    // В общей папке удалять нельзя: тот же файл может быть нужен «Моей музыке»
+    // или другой подборке. Такие записи просто забываются в памяти.
     if (downloadFiles && local.removed.length) {
       const aliveFiles = new Set(Object.entries(remembered)
         .filter(([key]) => currentKeys.has(key))
         .map(([, file]) => String(file || '').toLocaleLowerCase()));
       for (const item of local.removed) {
-        if (aliveFiles.has(String(item.file || '').toLocaleLowerCase())) {
-          // Запись убрали, но тот же файл нужен её близнецу: забываем только ключ.
+        if (shared || aliveFiles.has(String(item.file || '').toLocaleLowerCase())) {
+          // Запись убрали, но файл общий или нужен близнецу: забываем только ключ.
           const managedIndex = managed.indexOf(item.key);
           if (managedIndex >= 0) managed.splice(managedIndex, 1);
           delete remembered[item.key];
@@ -786,8 +800,9 @@ class VkSync {
       if (candidates.length) summary.covers = await this.syncCovers(candidates, coverLimit);
     }
 
-    // Подборки ВК. Каждая — своя папка и своя память: один и тот же трек
-    // в разных подборках лежит отдельными файлами, и склеивать их нельзя.
+    // Подборки ВК. Файлы качаются в ту же «Мою музыку», а состав подборки
+    // записывается в базу против её названия. Отдельных папок больше нет:
+    // один трек — один файл, сколько бы подборок его ни содержали.
     if (playlists && ownerId) {
       let list = [];
       try {
@@ -797,7 +812,9 @@ class VkSync {
       }
       for (const playlist of list) {
         const folder = this.folderForPlaylist(playlist.title);
-        const directory = path.join(this.playlistsDir, folder);
+        // directory — общая папка музыки; folder остаётся ключом памяти, чтобы
+        // прошлые прогоны не пришлось сбрасывать.
+        const directory = this.targetDir;
         const memory = state.playlists[folder] && typeof state.playlists[folder] === 'object'
           ? state.playlists[folder]
           : { files: {}, managed: [] };
@@ -818,8 +835,9 @@ class VkSync {
         const before = { total: summary.total, present: summary.present, missing: summary.missing, downloaded: summary.downloaded, noUrl: summary.noUrl, removed: summary.removed, failed: summary.failed.length };
         this.emit({ type: 'playlist-start', playlist: playlist.title, folder, total: items.length });
         const pendingKeys = { get keys() { return state.pending.playlists[folder] || ''; }, set keys(v) { state.pending.playlists[folder] = v; } };
+        let synced = null;
         try {
-          await this.#syncFolder({
+          synced = await this.#syncFolder({
             records: items,
             directory,
             remembered: memory.files,
@@ -829,10 +847,16 @@ class VkSync {
             coverLimit,
             label: folder,
             summary,
+            shared: true,
           });
         } catch (error) {
           summary.failed.push({ artist: '', title: playlist.title, reason: error?.message || String(error), playlist: folder });
         }
+        // Состав подборки в базу: ключи считаются из самих записей ВК, поэтому
+        // не зависят от того, скачался файл или нет. Если синхронизация прошла
+        // без ошибок, состав заменяется целиком — удалённое в ВК уходит и из
+        // плеера. При сбое состав только дополняется, чтобы не потерять треки.
+        const keys = [...new Set(items.map((item) => keyOf(item.artist, item.title)).filter(Boolean))];
         summary.playlists.push({
           title: playlist.title,
           folder,
@@ -843,6 +867,9 @@ class VkSync {
           removed: summary.removed - before.removed,
           noUrl: summary.noUrl - before.noUrl,
           failed: summary.failed.length - before.failed,
+          keys,
+          complete: Boolean(synced) && items.length > 0 && items.complete !== false
+            && summary.failed.length === before.failed,
         });
         this.emit({ type: 'playlist-done', playlist: playlist.title, folder, ...summary.playlists[summary.playlists.length - 1] });
       }
