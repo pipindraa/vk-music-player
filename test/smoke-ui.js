@@ -65,6 +65,11 @@ app.whenReady().then(async () => {
     await sleep(400);
     out.rows = rows().length;
 
+    // 0. Клик по свободному месту строки (не по кнопке) включает трек.
+    rows()[4].querySelector('.track-title').click();
+    await sleep(300);
+    out.rowClickPlaying = document.querySelector('#current-title').textContent;
+
     // 1. Очередь: кликнули второй трек — в очереди только те, что дальше.
     rows()[1].querySelector('[data-play]').click();
     await sleep(300);
@@ -95,6 +100,30 @@ app.whenReady().then(async () => {
 
     out.errors = (window.__errors || []).length;
     out.errorList = (window.__errors || []).slice(0, 3);
+
+    // 4. Повторный клик по уже играющей строке ставит паузу, а не начинает заново.
+    rows()[1].querySelector('.track-title').click();
+    await sleep(300);
+    const before = document.querySelector('#current-title').textContent;
+    rows()[1].querySelector('.track-title').click();
+    await sleep(300);
+    out.togglePaused = document.querySelector('audio').paused;
+    out.toggleSameTrack = document.querySelector('#current-title').textContent === before;
+
+    // 5. Кнопки «＋» и «♡» не запускают трек — у них свои действия.
+    const cur = () => document.querySelector('#current-title').textContent;
+    const favBefore = rows()[2].querySelector('[data-favorite]').textContent;
+    rows()[2].querySelector('[data-favorite]').click();
+    await sleep(200);
+    out.favoriteToggled = rows()[2].querySelector('[data-favorite]').textContent !== favBefore;
+    out.favoriteKeptTrack = cur() === before;
+    rows()[2].querySelector('[data-add-track]').click();
+    await sleep(200);
+    out.addKeptTrack = cur() === before;
+    out.playlistMenuOpen = !document.querySelector('#playlist-menu').hidden;
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    await sleep(100);
+
     return JSON.stringify(out);
   })()`);
   console.log('RESULT ' + result);

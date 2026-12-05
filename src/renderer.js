@@ -585,13 +585,21 @@ function bindTrackListEvents() {
     const play = event.target.closest('[data-play]');
     if (play) {
       const index = state.rendered?.findIndex((track) => track.id === play.dataset.play) ?? -1;
-      if (index >= 0) playTrackById(play.dataset.play, state.rendered);
+      if (index >= 0) playOrToggle(play.dataset.play, state.rendered);
       return;
     }
     const favorite = event.target.closest('[data-favorite]');
     if (favorite) { toggleFavorite(favorite.dataset.favorite); return; }
     const add = event.target.closest('[data-add-track]');
-    if (add) openPlaylistMenu({ trackIds: [add.dataset.addTrack], anchor: add });
+    if (add) { openPlaylistMenu({ trackIds: [add.dataset.addTrack], anchor: add }); return; }
+    // Вся строка включает трек: попасть в маленькую кнопку ▶ неудобно, а
+    // промах по строке раньше ничего не делал. Кнопки выше перехватывают клик
+    // первыми, поэтому «＋», «♡» и карандаш обложки работают как раньше.
+    const row = event.target.closest('[data-track-id]');
+    if (row) {
+      const index = state.rendered?.findIndex((track) => track.id === row.dataset.trackId) ?? -1;
+      if (index >= 0) playOrToggle(row.dataset.trackId, state.rendered);
+    }
   });
   // Очередь — то же действие: трек из неё тоже можно положить в свой плейлист.
   $('#queue-list').addEventListener('click', (event) => {
@@ -986,6 +994,17 @@ function playTrackById(id, source = visibleTracks()) {
   state.contextNatural = [...source];
   state.contextShuffled = false;
   startTrack(track);
+}
+
+// Клик по строке (и по её кнопке ▶/❚❚) на уже играющем треке должен ставить
+// паузу, а не перематывать в начало: на кнопке для этого и стоит «❚❚».
+function playOrToggle(id, source = visibleTracks()) {
+  if (state.current?.id === id) {
+    if (audio.paused) { applyGain(state.current); audio.play().catch(() => {}); }
+    else audio.pause();
+    return;
+  }
+  playTrackById(id, source);
 }
 
 // Клик по строке очереди не должен начинать заново: контекст уже задан тем
