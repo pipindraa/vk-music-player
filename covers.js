@@ -544,14 +544,25 @@ class CoverCache {
   }
 
   // Сохраняет уже скачанную обложку (например, из VK) в том же кэше.
+  // meta.ext позволяет сохранить картинку, выбранную человеком, в её настоящем
+  // формате: PNG с прозрачностью, WEBP и так далее. Переименовывать PNG в .jpg
+  // нельзя — браузер поверит расширению и не покажет картинку.
   async put(artist, title, buffer, meta = {}) {
-    if (!buffer || buffer.length < 2000) return null;
+    const minBytes = Number.isFinite(meta.minBytes) ? meta.minBytes : 2000;
+    if (!buffer || buffer.length < minBytes) return null;
     const index = await this.load();
     const key = CoverCache.key(artist, title);
     await fs.mkdir(this.directory, { recursive: true });
-    const file = `${key}.jpg`;
+    const ext = String(meta.ext || '.jpg').match(/^\.[a-z0-9]{2,5}$/i) ? String(meta.ext).toLowerCase() : '.jpg';
+    const file = `${key}${ext}`;
     const target = path.join(this.directory, file);
+    // Старая картинка под этим ключом могла иметь другое расширение: иначе она
+    // останется мусором на диске.
+    const previous = index[key]?.file;
     await fs.writeFile(target, buffer);
+    if (previous && previous !== file) {
+      await fs.rm(path.join(this.directory, previous), { force: true }).catch(() => {});
+    }
     index[key] = {
       file,
       artist: meta.artist || artist,
@@ -560,8 +571,36 @@ class CoverCache {
       source: meta.source || 'manual',
     };
     this.misses?.delete(key);
+    // Ручная обложка — это решение человека: даже если файл раньше числился
+    // «не найденным», промах больше не должен мешать.
+    if (this.misses?.has(key)) {
+      this.misses.delete(key);
+      await this.persistMisses().catch(() => {});
+    }
     await this.persist();
     return { file: target, artist: index[key].artist, album: index[key].album, cached: false };
+  }
+
+  // Убирает обложку из кэша: следующий запрос ищет её заново в каталогах.
+  // Так работает «вернуть автоматическую обложку» после ручной картинки.
+  async forget(artist, title) {
+    const index = await this.load();
+    const key = CoverCache.key(artist, title);
+    const cached = index[key];
+    delete index[key];
+    const misses = await this.loadMisses();
+    misses.delete(key);
+    if (cached?.file) await fs.rm(path.join(this.directory, cached.file), { force: true }).catch(() => {});
+    await this.persist();
+    await this.persistMisses().catch(() => {});
+    return Boolean(cached);
+  }
+
+  // Обложка поставлена вручную? Нужно интерфейсу, чтобы предложить «вернуть
+  // автоматическую» только там, где есть что возвращать.
+  async isManual(artist, title) {
+    const index = await this.load();
+    return index[CoverCache.key(artist, title)]?.source === 'manual';
   }
 
   // Кэш обложки есть? Промахи учитываются отдельно: у трека без обложки

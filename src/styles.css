@@ -275,3 +275,26 @@ body.mini.queue-open .current-info strong { font-size:13px; }
 body.mini.queue-open .player-controls { margin:9px 0 7px; }
 body.mini.queue-open .volume-wrap { margin:6px 2px 8px; }
 body.mini.queue-open .queue-list { max-height:236px; }
+
+/* ---- Своя обложка трека -------------------------------------------------- */
+/* Карандаш появляется только при наведении: в списке из тысячи строк
+   постоянные значки превратили бы его в шум. */
+.art-editable { position: relative; }
+.art-edit {
+  position: absolute; right: 2px; bottom: 2px;
+  width: 20px; height: 20px; display: grid; place-items: center;
+  border-radius: 6px; font-size: 11px; line-height: 1;
+  color: #e8eeff; background: rgba(10,14,22,.78);
+  border: 1px solid rgba(255,255,255,.14);
+  opacity: 0; transition: opacity .15s ease; cursor: pointer;
+}
+.art-editable:hover .art-edit, .art-edit:focus-visible { opacity: 1; }
+.current-edit { right: 10px; bottom: 10px; width: 30px; height: 30px; font-size: 15px; border-radius: 9px; opacity: 0; }
+.current-art { position: relative; }
+.current-art:hover .current-edit, .current-edit:focus-visible { opacity: 1; }
+/* На тач-экранах наведения нет: показываем кнопку всегда. */
+@media (hover: none) { .art-edit, .current-edit { opacity: .85; } }
+
+.cover-menu .menu-row { gap: 9px; }
+.cover-menu .menu-check { width: 18px; font-size: 12px; }
+

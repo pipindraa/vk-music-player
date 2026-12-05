@@ -15,8 +15,15 @@ const state = {
   sort: localStorage.getItem('sortMode') || 'recent',
   current: null,
   queue: [],
+  // Свои обложки, поставленные вручную: «вернуть автоматическую» показываем
+  // только для них.
+  manualCovers: new Set(),
+  coverMenu: null,
   // Контекст воспроизведения: список треков, по которому листают ⏮/⏭.
   contextTracks: [],
+  // Исходный порядок контекста: нужен, чтобы выключение перемешивания
+  // вернуло список как в библиотеке, а не случайную последовательность.
+  contextNatural: [],
   contextShuffled: false,
   shuffle: localStorage.getItem('shuffle') === '1',
   recent: JSON.parse(localStorage.getItem('recentTracks') || '[]'),
@@ -50,6 +57,55 @@ function formatTime(seconds) {
   const minutes = Math.floor(seconds / 60);
   const rest = Math.floor(seconds % 60).toString().padStart(2, '0');
   return `${minutes}:${rest}`;
+}
+
+function formatBytes(bytes) {
+  const value = Number(bytes);
+  if (!Number.isFinite(value) || value <= 0) return '0 Б';
+  if (value < 1024) return `${Math.round(value)} Б`;
+  if (value < 1024 ** 2) return `${(value / 1024).toFixed(1)} КБ`;
+  if (value < 1024 ** 3) return `${(value / 1024 ** 2).toFixed(1)} МБ`;
+  return `${(value / 1024 ** 3).toFixed(2)} ГБ`;
+}
+
+// Простое подтверждение вместо window.confirm: в Electron он блокирует окно
+// и выглядит системным, а вопрос про файлы лучше задать в родном оформлении.
+function confirmDialog({ title, text, hint = '', confirm = 'OK', cancel = 'Отмена' } = {}) {
+  return new Promise((resolve) => {
+    const backdrop = document.createElement('div');
+    backdrop.className = 'modal-backdrop';
+    backdrop.innerHTML = `
+      <div class="modal-card" role="dialog" aria-modal="true">
+        <div class="modal-head">
+          <div><div class="eyebrow">ПОДТВЕРЖДЕНИЕ</div><h2>${escapeHtml(title)}</h2></div>
+          <button class="icon-button" data-confirm-cancel title="Закрыть">×</button>
+        </div>
+        <p class="modal-text">${escapeHtml(text)}</p>
+        ${hint ? `<p class="modal-text modal-hint">${escapeHtml(hint)}</p>` : ''}
+        <div class="modal-actions">
+          <div class="modal-actions-right">
+            <button class="secondary-button" data-confirm-cancel>${escapeHtml(cancel)}</button>
+            <button class="primary-button" data-confirm-ok>${escapeHtml(confirm)}</button>
+          </div>
+        </div>
+      </div>`;
+    const close = (value) => {
+      backdrop.remove();
+      document.removeEventListener('keydown', onKey);
+      resolve(value);
+    };
+    function onKey(event) {
+      if (event.key === 'Escape') close(false);
+      if (event.key === 'Enter') close(true);
+    }
+    backdrop.addEventListener('click', (event) => {
+      if (event.target === backdrop || event.target.closest('[data-confirm-cancel]')) { close(false); return; }
+      if (event.target.closest('[data-confirm-ok]')) close(true);
+    });
+    document.addEventListener('keydown', onKey);
+    document.body.appendChild(backdrop);
+    backdrop.querySelector('[data-confirm-ok]')?.focus();
+  });
 }
 
 function escapeHtml(value) {
@@ -424,11 +480,13 @@ function requestPlaylistCovers() {
   })().finally(() => { playlistCoverJob = null; });
 }
 
-function artMarkup(track, className = 'mini-art') {
+function artMarkup(track, className = 'mini-art', { editable = true } = {}) {
   const cover = coverFor(track);
-  if (cover) return `<div class="${className}"><img src="${cover}" alt="" loading="lazy" draggable="false"></div>`;
-  const initial = (track.artist || '?').trim().charAt(0).toUpperCase();
-  return `<div class="${className} art-placeholder"><span>${escapeHtml(initial || '♫')}</span></div>`;
+  const art = cover
+    ? `<img src="${cover}" alt="" loading="lazy" draggable="false">`
+    : `<span>${escapeHtml((track.artist || '♫').trim().charAt(0).toUpperCase() || '♫')}</span>`;
+  const edit = editable ? `<button class="art-edit" data-cover-edit="${track.id}" title="Сменить обложку">✎</button>` : '';
+  return `<div class="${className}${cover ? '' : ' art-placeholder'}${editable ? ' art-editable' : ''}">${art}${edit}</div>`;
 }
 
 function renderTracks(options = {}) {
@@ -514,7 +572,7 @@ function appendTracksChunk() {
 function renderQueue() {
   $('#queue-count').textContent = state.queue.length;
   $('#queue-list').innerHTML = state.queue.length ? state.queue.map((track) => `
-    <div class="queue-item" data-queue-id="${track.id}">${artMarkup(track, 'mini-art small')}<div class="queue-item-text"><strong>${escapeHtml(track.title)}</strong><span>${escapeHtml(track.artist)}</span></div><button class="queue-add" data-queue-add="${track.id}" title="Добавить в плейлист">＋</button></div>`).join('') : '<div class="empty-queue">Добавьте трек в очередь</div>';
+    <div class="queue-item" data-queue-id="${track.id}">${artMarkup(track, 'mini-art small', { editable: false })}<div class="queue-item-text"><strong>${escapeHtml(track.title)}</strong><span>${escapeHtml(track.artist)}</span></div><button class="queue-add" data-queue-add="${track.id}" title="Добавить в плейлист">＋</button></div>`).join('') : '<div class="empty-queue">Добавьте трек в очередь</div>';
 }
 
 // Один обработчик на список вместо тысячи: строки догружаются по ходу прокрутки,
@@ -522,6 +580,8 @@ function renderQueue() {
 function bindTrackListEvents() {
   const list = $('#track-list');
   list.addEventListener('click', (event) => {
+    const coverEdit = event.target.closest('[data-cover-edit]');
+    if (coverEdit) { event.stopPropagation(); openCoverMenu(coverEdit.dataset.coverEdit, coverEdit); return; }
     const play = event.target.closest('[data-play]');
     if (play) {
       const index = state.rendered?.findIndex((track) => track.id === play.dataset.play) ?? -1;
@@ -535,10 +595,12 @@ function bindTrackListEvents() {
   });
   // Очередь — то же действие: трек из неё тоже можно положить в свой плейлист.
   $('#queue-list').addEventListener('click', (event) => {
+    const coverEdit = event.target.closest('[data-cover-edit]');
+    if (coverEdit) { event.stopPropagation(); openCoverMenu(coverEdit.dataset.coverEdit, coverEdit); return; }
     const add = event.target.closest('[data-queue-add]');
     if (add) { openPlaylistMenu({ trackIds: [add.dataset.queueAdd], anchor: add }); return; }
     const item = event.target.closest('[data-queue-id]');
-    if (item) playTrackById(item.dataset.queueId, state.queue);
+    if (item) playFromQueue(item.dataset.queueId);
   });
 }
 
@@ -594,6 +656,11 @@ function pumpCovers() {
           : false;
         if (result?.url && !taken) {
           state.covers.set(key, result.url);
+          // Ручную обложку помним отдельно: для неё доступно «вернуть
+          // автоматическую», для найденной в каталоге — нет.
+          if (result.manual && !track.playlistKey && !track.artistKey) {
+            (state.manualCovers ||= new Set()).add(coverKey(track));
+          }
           if (track.playlistKey) {
             applyPlaylistCover(track.playlistKey, result.url);
           } else if (track.artistKey) {
@@ -654,17 +721,190 @@ function applyCoverToDom(track, url) {
   // Обложка играющего трека — только в плеере. В шапке раздела живёт обложка
   // самого раздела, иначе при смене трека она мигала бы туда-сюда.
   if (state.current?.id === track.id) {
-    $('#current-art').innerHTML = replacement;
+    setCurrentArt(track, url);
   }
   const rows = document.querySelectorAll(`[data-track-id="${track.id}"] .mini-art`);
-  rows.forEach((node) => { node.classList.remove('art-placeholder'); node.innerHTML = replacement; });
+  rows.forEach((node) => {
+    node.classList.remove('art-placeholder');
+    const edit = node.querySelector('.art-edit');
+    node.innerHTML = replacement;
+    if (edit) node.appendChild(edit);
+  });
+  // В очереди и списке выбора обложку не меняют: там кнопки нет, картинки
+  // достаточно. Кнопку не трогаем, если её всё же нет.
   const queueRow = document.querySelector(`[data-queue-id="${track.id}"] .mini-art`);
-  if (queueRow) { queueRow.classList.remove('art-placeholder'); queueRow.innerHTML = replacement; }
+  if (queueRow) {
+    queueRow.classList.remove('art-placeholder');
+    const edit = queueRow.querySelector('.art-edit');
+    queueRow.innerHTML = replacement;
+    if (edit) queueRow.appendChild(edit);
+  }
+}
+
+// Кнопка «сменить обложку» живёт внутри плитки, поэтому перерисовывать её надо
+// вместе с картинкой: простой innerHTML стёр бы саму кнопку.
+function setCurrentArt(track, url) {
+  const art = $('#current-art');
+  if (!art) return;
+  const initial = (track?.artist || '♫').trim().charAt(0).toUpperCase() || '♫';
+  art.classList.toggle('art-placeholder', !url);
+  art.innerHTML = `${url ? `<img src="${url}" alt="">` : `<span>${escapeHtml(initial)}</span>`}<button class="art-edit current-edit" id="current-art-edit" title="Сменить обложку" ${state.current ? '' : 'hidden'}>✎</button>`;
+}
+
+// ---- Своя обложка трека ------------------------------------------------------
+
+// Маленькое меню на плитке: «выбрать картинку» и «вернуть автоматическую».
+// Отдельным окном не делаем — обложку меняют на бегу, из списка.
+function openCoverMenu(trackId, anchor) {
+  const track = findTrack(trackId);
+  const menu = $('#cover-menu');
+  if (!track || !menu) return;
+  const rect = anchor?.getBoundingClientRect?.();
+  state.coverMenu = { trackId, rect: rect ? { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom } : null };
+  const status = $('#cover-menu-status');
+  if (status) { status.textContent = ''; status.className = 'menu-status'; }
+  const reset = menu.querySelector('[data-cover-action="reset"]');
+  // Показываем «вернуть автоматическую» сразу по памяти сессии, а затем
+  // уточняем у кэша: обложка могла быть поставлена в прошлом запуске.
+  if (reset) reset.hidden = !state.manualCovers?.has(coverKey(track));
+  menu.hidden = false;
+  positionCoverMenu();
+  setTimeout(() => document.addEventListener('pointerdown', onCoverMenuOutside, true), 0);
+  document.addEventListener('keydown', onCoverMenuKey, true);
+  window.musicAPI.isManualCover(track.artist, track.title)
+    .then((manual) => {
+      if (manual) (state.manualCovers ||= new Set()).add(coverKey(track));
+      if (state.coverMenu && reset) reset.hidden = !manual;
+    })
+    .catch(() => {});
+}
+
+function positionCoverMenu() {
+  const menu = $('#cover-menu');
+  const rect = state.coverMenu?.rect;
+  if (!menu || !rect) return;
+  const width = 250;
+  const height = menu.offsetHeight || 140;
+  let left = rect.left;
+  if (left + width > window.innerWidth - 8) left = window.innerWidth - width - 8;
+  if (left < 8) left = 8;
+  let top = rect.bottom + 6;
+  if (top + height > window.innerHeight - 8) top = Math.max(8, rect.top - height - 6);
+  menu.style.left = `${Math.round(left)}px`;
+  menu.style.top = `${Math.round(top)}px`;
+  menu.style.width = `${width}px`;
+}
+
+function closeCoverMenu() {
+  const menu = $('#cover-menu');
+  if (!menu || menu.hidden) return;
+  menu.hidden = true;
+  state.coverMenu = null;
+  document.removeEventListener('pointerdown', onCoverMenuOutside, true);
+  document.removeEventListener('keydown', onCoverMenuKey, true);
+}
+
+function onCoverMenuOutside(event) {
+  const menu = $('#cover-menu');
+  if (menu && !menu.contains(event.target)) closeCoverMenu();
+}
+
+function onCoverMenuKey(event) {
+  if (event.key === 'Escape') { event.stopPropagation(); closeCoverMenu(); }
+}
+
+function rememberCover(track, url, previous = null) {
+  const key = coverKey(track);
+  state.covers.set(key, url);
+  applyCoverToDom(track, url);
+  // Лицо подборки — обложка одного из её треков. Если плитка показывала именно
+  // старую картинку этого трека, её тоже надо обновить; чужие обложки не трогаем.
+  if (previous) {
+    for (const playlist of realPlaylists()) {
+      const playlistKey = `playlist\u0000${playlist.name}`;
+      if (state.covers.get(playlistKey) !== previous) continue;
+      state.covers.set(playlistKey, url);
+      applyPlaylistCover(playlistKey, url);
+    }
+  }
+  queueCoverPrefetch([track]);
+}
+
+async function setTrackCover(track) {
+  const status = $('#cover-menu-status');
+  if (status) { status.className = 'menu-status'; status.textContent = 'Открываю файлы…'; }
+  try {
+    const previous = coverFor(track);
+    const result = await window.musicAPI.setCover(track.artist, track.title);
+    if (result?.state === 'cancelled') { closeCoverMenu(); return; }
+    if (result?.state !== 'ok' || !result.url) {
+      if (status) { status.className = 'menu-status error'; status.textContent = result?.message || 'Не получилось.'; }
+      return;
+    }
+    (state.manualCovers ||= new Set()).add(coverKey(track));
+    // Имя файла в кэше то же, поэтому добавляем метку времени: иначе браузер
+    // покажет закэшированную старую картинку.
+    rememberCover(track, `${result.url}?v=${Date.now()}`, previous);
+    closeCoverMenu();
+  } catch (error) {
+    if (status) { status.className = 'menu-status error'; status.textContent = error.message; }
+  }
+}
+
+async function resetTrackCover(track) {
+  const status = $('#cover-menu-status');
+  if (status) { status.className = 'menu-status'; status.textContent = 'Возвращаю автоматическую…'; }
+  try {
+    const result = await window.musicAPI.resetCover(track.artist, track.title);
+    if (result?.state !== 'ok') {
+      if (status) { status.className = 'menu-status error'; status.textContent = result?.message || 'Не получилось.'; }
+      return;
+    }
+    state.manualCovers?.delete(coverKey(track));
+    state.covers.delete(coverKey(track));
+    state.coverMisses?.delete(coverKey(track));
+    const art = $('#current-art');
+    if (state.current?.id === track.id && art) setCurrentArt(track, null);
+    const initial = (track.artist || '♫').trim().charAt(0).toUpperCase() || '♫';
+    for (const node of document.querySelectorAll(`[data-track-id="${track.id}"] .mini-art`)) {
+      const editable = node.classList.contains('art-editable');
+      node.classList.add('art-placeholder');
+      node.innerHTML = `<span>${escapeHtml(initial)}</span>${editable ? `<button class="art-edit" data-cover-edit="${track.id}" title="Сменить обложку">✎</button>` : ''}`;
+    }
+    const queueRow = document.querySelector(`[data-queue-id="${track.id}"] .mini-art`);
+    if (queueRow) {
+      queueRow.classList.add('art-placeholder');
+      queueRow.innerHTML = `<span>${escapeHtml(initial)}</span>`;
+    }
+    closeCoverMenu();
+    // Ищем обложку заново: это и есть «автоматическая».
+    queueCoverPrefetch([track]);
+  } catch (error) {
+    if (status) { status.className = 'menu-status error'; status.textContent = error.message; }
+  }
+}
+
+function bindCoverMenuEvents() {
+  const menu = $('#cover-menu');
+  if (!menu) return;
+  menu.addEventListener('click', (event) => {
+    const action = event.target.closest('[data-cover-action]')?.dataset.coverAction;
+    if (!action || !state.coverMenu) return;
+    const track = findTrack(state.coverMenu.trackId);
+    if (!track) return;
+    if (action === 'set') setTrackCover(track);
+    if (action === 'reset') resetTrackCover(track);
+  });
+  $('#current-art')?.addEventListener('click', (event) => {
+    if (!state.current) return;
+    if (!event.target.closest('.art-edit') && !event.target.closest('.current-edit')) return;
+    openCoverMenu(state.current.id, $('#current-art'));
+  });
 }
 
 // ---- Громкость -------------------------------------------------------------
 
-// Выравнивание по предрассчитанной громкости: каждому треку — своя поправка,
+// Выравнивание по предрасчитанной громкости: каждому треку — своя поправка,
 // чтобы не было скачков «тихо-громко» между соседними песнями.
 function gainFor(track) {
   if (!state.normalize || !state.loudness) return 1;
@@ -741,27 +981,50 @@ function shuffleList(list) {
 function playTrackById(id, source = visibleTracks()) {
   const track = source.find((item) => item.id === id) || findTrack(id);
   if (!track) return;
-  // Контекст = то, из чего кликнули (весь видимый список/плейлист/очередь).
+  // Контекст = то, из чего кликнули (весь видимый список/плейлист).
   state.contextTracks = [...source];
+  state.contextNatural = [...source];
   state.contextShuffled = false;
+  startTrack(track);
+}
+
+// Клик по строке очереди не должен начинать заново: контекст уже задан тем
+// списком, из которого человек слушает. Меняем только текущий трек.
+function playFromQueue(id) {
+  const track = state.queue.find((item) => item.id === id) || findTrack(id);
+  if (!track) return;
+  if (!state.contextTracks.length) {
+    state.contextTracks = [...state.queue];
+    state.contextNatural = [...state.queue];
+  }
+  startTrack(track);
+}
+
+function startTrack(track) {
   state.current = track;
   audio.src = track.url;
   applyGain(track, true);
   audio.play().catch(() => {});
   state.recent = [track.id, ...state.recent.filter((recentId) => recentId !== track.id)].slice(0, 30);
   localStorage.setItem('recentTracks', JSON.stringify(state.recent));
-  // Очередь — это предпросмотр того, что играет дальше; вся коллекция в контексте.
-  state.queue = source.filter((item) => item.id !== track.id).slice(0, 50);
   $('#current-title').textContent = track.title;
   $('#current-artist').textContent = track.artist;
-  const cover = coverFor(track);
-  $('#current-art').innerHTML = cover ? `<img src="${cover}" alt="">` : `<span>${escapeHtml((track.artist || '♫').charAt(0).toUpperCase())}</span>`;
+  setCurrentArt(track, coverFor(track));
   $('#toggle-play').textContent = '❚❚';
   // Полный список не перерисовываем: иначе при каждом треке сбрасывалась бы
   // прокрутка и заново рисовались бы сотни строк.
   markPlayingRow();
-  renderQueue();
+  rebuildQueue();
   queueCoverPrefetch([track]);
+}
+
+// Очередь — только то, что ещё впереди. Прослушанный трек в неё не попадает:
+// человек уже его слышал, а очередь отвечает на вопрос «что будет дальше».
+function rebuildQueue() {
+  const context = state.contextTracks.length ? state.contextTracks : visibleTracks();
+  const index = context.findIndex((track) => track.id === state.current?.id);
+  state.queue = index >= 0 ? context.slice(index + 1, index + 51) : context.slice(0, 50);
+  renderQueue();
 }
 
 // Подсветка играющей строки без перерисовки списка.
@@ -786,10 +1049,9 @@ function playCollection(collection, shuffle = false) {
   if (!collection.length) return;
   const ordered = shuffle ? shuffleList(collection) : [...collection];
   state.contextTracks = ordered;
+  state.contextNatural = [...collection];
   state.contextShuffled = shuffle;
   setShuffle(shuffle, { silent: true });
-  state.queue = ordered.slice(1, 51);
-  renderQueue();
   playTrackById(ordered[0].id, ordered);
 }
 
@@ -803,20 +1065,16 @@ function setShuffle(enabled, { silent = false } = {}) {
   }
   if (silent) return;
   if (!state.current) return;
-  const base = state.contextTracks.length ? state.contextTracks : visibleTracks();
-  if (enabled) {
-    // Остаток списка перемешивается, текущий трек остаётся на месте.
-    const rest = shuffleList(base.filter((track) => track.id !== state.current.id));
-    state.contextTracks = [state.current, ...rest];
-    state.contextShuffled = true;
-    state.queue = rest.slice(0, 50);
-  } else {
-    const natural = base.filter((track) => track.id !== state.current.id);
-    state.contextTracks = [state.current, ...natural];
-    state.contextShuffled = false;
-    state.queue = natural.slice(0, 50);
-  }
-  renderQueue();
+  // Выключение перемешивания возвращает естественный порядок списка, а не
+  // тот случайный, что успел накопиться в контексте.
+  const base = enabled
+    ? (state.contextTracks.length ? state.contextTracks : visibleTracks())
+    : (state.contextNatural.length ? state.contextNatural : visibleTracks());
+  const rest = shuffleList(base.filter((track) => track.id !== state.current.id));
+  state.contextTracks = [state.current, ...rest];
+  state.contextNatural = [...base.filter((track) => track.id !== state.current.id)];
+  state.contextShuffled = enabled;
+  rebuildQueue();
 }
 
 function toggleFavorite(id) {
@@ -834,10 +1092,10 @@ function nextTrack(direction = 1) {
   const index = source.findIndex((track) => track.id === state.current?.id);
   if (index === -1) {
     // Текущего нет в контексте (например, очередь очищена) — начинаем с начала.
-    playTrackById(source[0].id, source);
+    startTrack(source[0]);
     return;
   }
-  playTrackById(source[(index + direction + source.length) % source.length].id, source);
+  startTrack(source[(index + direction + source.length) % source.length]);
 }
 
 // ---- Маленький плеер ------------------------------------------------------
@@ -993,6 +1251,49 @@ $('#next-track').addEventListener('click', () => nextTrack(1));
 $('#clear-queue').addEventListener('click', () => { state.queue = []; renderQueue(); });
 $('#refresh-library').addEventListener('click', () => loadLibrary());
 $('#choose-folder').addEventListener('click', async () => { const folder = await window.musicAPI.chooseFolder(); if (folder) loadLibrary(folder); });
+
+// «Убрать дубликаты»: сначала считаем, сколько освободится, и показываем это в
+// подтверждении. Только после согласия заменяем лишние копии жёсткими ссылками.
+$('#dedupe-tracks').addEventListener('click', async () => {
+  const note = $('#dedupe-note');
+  const button = $('#dedupe-tracks');
+  if (!state.library || state.library.folderMissing) return;
+  button.disabled = true;
+  if (note) { note.hidden = false; note.textContent = 'Считаю дубликаты…'; }
+  try {
+    const preview = await window.musicAPI.dedupeLibrary({ dryRun: true });
+    if (preview?.state !== 'ok') {
+      if (note) note.textContent = preview?.message || 'Не получилось посчитать дубликаты.';
+      return;
+    }
+    const free = formatBytes(preview.freedBytes);
+    if (!preview.groups.length) {
+      if (note) note.textContent = 'Дубликатов нет — каждый трек уже хранится одним файлом.';
+      return;
+    }
+    // Подтверждение встроенным окном: окно плеера маленькое, а системный
+    // диалог выглядит чужеродно.
+    const ok = await confirmDialog({
+      title: 'Убрать дубликаты?',
+      text: `${preview.groups.length} ${pluralBy(preview.groups.length, 'группа одинаковых файлов', 'группы одинаковых файлов', 'групп одинаковых файлов')}. Освободится ${free}.`,
+      hint: 'Файлы не удаляются: на диске останется одна копия, а в каждом плейлисте будет ссылка на неё. Проводник покажет трек на прежнем месте.',
+      confirm: 'Убрать',
+    });
+    if (!ok) { if (note) note.textContent = ''; return; }
+    if (note) note.textContent = 'Убираю дубликаты…';
+    const result = await window.musicAPI.dedupeLibrary({ dryRun: false });
+    if (result?.state !== 'ok') {
+      if (note) note.textContent = result?.message || 'Не получилось.';
+      return;
+    }
+    await loadLibrary();
+    if (note) note.textContent = `Готово: склеено ${result.linked}, освобождено ${formatBytes(result.freedBytes)}.`;
+  } catch (error) {
+    if (note) note.textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+});
 function toggleTheme() {
   document.body.classList.toggle('light');
   localStorage.setItem('theme', document.body.classList.contains('light') ? 'light' : 'dark');
@@ -1767,6 +2068,7 @@ function bindPlaylistMenuEvents() {
   });
   window.addEventListener('resize', () => {
     if (state.playlistMenu) positionPlaylistMenu();
+    if (state.coverMenu) positionCoverMenu();
   });
 }
 
@@ -1946,7 +2248,7 @@ function renderPlaylistPicks(reset = true) {
     return `
       <label class="pick-row ${inTarget ? 'pick-locked' : ''} ${state.pick.selected.has(track.id) ? 'picked' : ''}">
         <input type="checkbox" data-pick="${track.id}" ${inTarget ? 'disabled' : ''} ${state.pick.selected.has(track.id) ? 'checked' : ''}>
-        ${artMarkup(track, 'mini-art small')}
+        ${artMarkup(track, 'mini-art small', { editable: false })}
         <span class="pick-text"><b>${escapeHtml(track.title)}</b><i>${escapeHtml(track.artist)}</i></span>
         <span class="pick-where">${inTarget ? 'уже здесь' : escapeHtml(track.playlist)}</span>
       </label>`;
@@ -1981,7 +2283,7 @@ async function confirmAddToPlaylist() {
   if (!tracks.length) return;
   button.disabled = true;
   status.className = 'modal-status';
-  status.textContent = 'Копирую файлы в плейлист…';
+  status.textContent = 'Добавляю в плейлист…';
   try {
     const result = await window.musicAPI.addToPlaylist(target, tracks.map((track) => track.filePath));
     if (result?.state === 'error') {
@@ -2015,7 +2317,7 @@ async function importExternalFiles() {
   if (picked?.state !== 'ok' || !picked.files?.length) return;
   const target = state.pick.target;
   status.className = 'modal-status';
-  status.textContent = 'Копирую выбранные файлы…';
+  status.textContent = 'Добавляю выбранные файлы…';
   const result = await window.musicAPI.addFilesToPlaylist(target, picked.files);
   if (result?.state === 'error') {
     status.className = 'modal-status error';
@@ -2157,4 +2459,5 @@ bindTrackListEvents();
 bindInfiniteTracks();
 bindPlaylistEvents();
 bindPlaylistMenuEvents();
+bindCoverMenuEvents();
 window.musicAPI.getSettings().then(({ libraryPath }) => loadLibrary(libraryPath));

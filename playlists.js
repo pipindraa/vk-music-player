@@ -7,6 +7,7 @@
 
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const { sha256 } = require('./dedupe');
 
 const PLAYLISTS_DIR = 'Плейлисты';
 const MY_MUSIC_DIR = 'Моя музыка';
@@ -67,6 +68,19 @@ function uniqueFileName(fileName, taken) {
     counter += 1;
   }
   return candidate;
+}
+
+// Кладём трек в подборку жёсткой ссылкой: на диске байты остаются одни, а путь
+// появляется в обеих папках. Если ссылку сделать нельзя (другой диск, другая
+// файловая система), откатываемся на обычную копию — трек важнее экономии.
+async function placeFile(source, target) {
+  try {
+    await fs.link(source, target);
+    return 'linked';
+  } catch {
+    await fs.copyFile(source, target);
+    return 'copied';
+  }
 }
 
 class PlaylistStore {
@@ -197,11 +211,18 @@ class PlaylistStore {
           results.push({ file: fileName, state: 'already' });
           continue;
         }
+        // Уже лежит в этой подборке под другим именем — сравниваем содержимое,
+        // а не имя: переименованная копия не должна появляться второй раз.
+        const duplicate = await this.#sameContentIn(directory, source);
+        if (duplicate) {
+          results.push({ file: duplicate, state: 'already' });
+          continue;
+        }
         const target = uniqueFileName(fileName, taken);
-        await fs.copyFile(source, path.join(directory, target));
+        const how = await placeFile(source, path.join(directory, target));
         taken.add(target.toLocaleLowerCase());
         sizes.set(target.toLocaleLowerCase(), stat.size);
-        results.push({ file: target, state: 'added' });
+        results.push({ file: target, state: 'added', how });
       } catch (error) {
         results.push({
           file: fileName,
@@ -211,6 +232,34 @@ class PlaylistStore {
       }
     }
     return results;
+  }
+
+  // Есть ли в папке другой файл с тем же содержимым. Размер уже должен
+  // совпасть, поэтому хеш считается только для совпавших по размеру.
+  async #sameContentIn(directory, source) {
+    let entries;
+    try {
+      entries = await fs.readdir(directory);
+    } catch {
+      return null;
+    }
+    const sourceStat = await fs.stat(source);
+    let sourceHash = null;
+    for (const entry of entries) {
+      const candidate = path.join(directory, entry);
+      let stat;
+      try {
+        stat = await fs.stat(candidate);
+      } catch {
+        continue;
+      }
+      if (!stat.isFile() || stat.size !== sourceStat.size) continue;
+      try {
+        sourceHash ||= await sha256(source);
+        if (await sha256(candidate) === sourceHash) return entry;
+      } catch { /* нечитаемый файл — просто пропускаем */ }
+    }
+    return null;
   }
 
   async removeTrack(name, filePath) {
@@ -231,5 +280,6 @@ module.exports = {
   PlaylistStore,
   isInside,
   normalizeName,
+  placeFile,
   uniqueFileName,
 };

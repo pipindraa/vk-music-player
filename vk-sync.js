@@ -7,6 +7,7 @@
 
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const { audioFilesIn, relink, sha256 } = require('./dedupe');
 const { stripJunk, partKey, cleanTitle } = require('./clean-names');
 
 const API_VERSION = '5.199';
@@ -391,6 +392,59 @@ class VkSync {
     return buffer.length;
   }
 
+  // Тот же трек уже лежит в библиотеке (например, в «Моей музыке» или в другой
+  // подборке) — заменяем свежескачанный файл жёсткой ссылкой на него. Место на
+  // диске не тратится, а путь в этой папке остаётся. Сравнение только по
+  // содержимому: одинаковое имя ничего не доказывает.
+  async reuseExisting(targetPath) {
+    const index = await this.#sizeIndex();
+    let stat;
+    try {
+      stat = await fs.stat(targetPath);
+    } catch {
+      return false;
+    }
+    const candidates = (index.get(stat.size) || []).filter((file) => file !== targetPath);
+    if (!candidates.length) return false;
+    let targetHash = null;
+    for (const candidate of candidates) {
+      try {
+        targetHash ||= await sha256(targetPath);
+        if (await sha256(candidate) !== targetHash) continue;
+        // Ссылка возможна только в пределах одного тома.
+        if (path.parse(candidate).root.toLowerCase() !== path.parse(targetPath).root.toLowerCase()) continue;
+        await relink(candidate, targetPath);
+        return true;
+      } catch { /* нечитаемый файл — переходим к следующему */ }
+    }
+    return false;
+  }
+
+  // Размеры всех файлов библиотеки: считается один раз за прогон. Сначала
+  // отсекаем по размеру, поэтому хешировать весь диск не приходится.
+  async #sizeIndex() {
+    // Индекс привязан к корню библиотеки: после «Выбрать папку» старые пути
+    // указывали бы в чужое место.
+    if (this.sizeIndex && this.sizeIndexRoot === this.libraryRoot) return this.sizeIndex;
+    const index = new Map();
+    const files = [
+      ...await audioFilesIn(path.join(this.libraryRoot, 'Моя музыка')),
+      ...await audioFilesIn(path.join(this.libraryRoot, 'Плейлисты')),
+    ];
+    for (const file of files) {
+      try {
+        const stat = await fs.stat(file);
+        if (!index.has(stat.size)) index.set(stat.size, []);
+        index.get(stat.size).push(file);
+      } catch { /* файл исчез */ }
+    }
+    this.sizeIndex = index;
+    this.sizeIndexRoot = this.libraryRoot;
+    // Новые файлы этого прогона должны попадать в индекс, иначе второй
+    // плейлист с тем же треком снова скачает полную копию.
+    return index;
+  }
+
   // Обложка из VK: у записи есть превью альбома. Кладём в тот же кэш,
   // из которого берёт картинки плеер, — трек появляется сразу с обложкой.
   async syncCover(audio) {
@@ -409,6 +463,9 @@ class VkSync {
         if (!response.ok) continue;
         const type = response.headers.get('content-type') || '';
         if (!/^image\//.test(type)) continue;
+        // Обложку, выбранную человеком вручную, ВК не перезаписывает: это его
+        // решение, а не «устаревшая картинка».
+        if (this.coverCache.isManual && await this.coverCache.isManual(artist, title)) return true;
         const buffer = Buffer.from(await response.arrayBuffer());
         const saved = await this.coverCache.put(artist, title, buffer, {
           artist,
@@ -587,6 +644,17 @@ class VkSync {
           const name = pickName(item.expected);
           const target = path.join(directory, name);
           await this.download(item.audio.url, target);
+          // Уже есть в библиотеке (чаще всего — в «Моей музыке») — оставляем
+          // путь, но байты не дублируем.
+          await this.reuseExisting(target).catch(() => false);
+          // Новый файл должен попасть в индекс размеров: следующий плейлист с
+          // этим же треком найдёт его и не скачает вторую полную копию.
+          try {
+            const stat = await fs.stat(target);
+            const bucket = (this.sizeIndex ||= new Map()).get(stat.size);
+            if (bucket) bucket.push(target);
+            else this.sizeIndex.set(stat.size, [target]);
+          } catch { /* индекс обновится в следующий раз */ }
           remembered[item.key] = name;
           if (!managed.includes(item.key)) managed.push(item.key);
           summary.downloaded += 1;

@@ -34,8 +34,10 @@
 
       <div class="sidebar-footer">
         <button class="settings-button" id="choose-folder"><span>⚙</span>Выбрать папку</button>
+        <button class="settings-button" id="dedupe-tracks" title="Один трек — одна копия на диске"><span>⧉</span>Убрать дубликаты</button>
         <button class="settings-button" id="normalize-toggle" title="Громкость выровнена"><span>≡</span>Одинаковая громкость</button>
         <div class="library-path" id="library-path">Загрузка библиотеки…</div>
+        <div class="library-path dedupe-note" id="dedupe-note" hidden></div>
         <div class="update-card" id="vk-card">
           <div class="update-row">
             <span>VK</span>
@@ -137,7 +139,7 @@
       <div class="mini-topline"><button class="mini-icon" id="mini-back" title="Развернуть плеер">⤢</button><button class="mini-icon" id="mini-theme" title="Тема">☼</button></div>
       <div class="mini-progress"><div id="mini-progress-bar"></div></div>
       <div class="now-playing-heading"><span>Сейчас играет</span><button class="icon-button" id="clear-queue" title="Очистить очередь">×</button></div>
-      <div class="current-art" id="current-art"><span>♫</span></div>
+      <div class="current-art" id="current-art"><span>♫</span><button class="art-edit current-edit" id="current-art-edit" title="Сменить обложку" hidden>✎</button></div>
       <div class="current-info"><strong id="current-title">Ничего не играет</strong><span id="current-artist">Выберите трек в списке</span></div>
       <div class="player-controls">
         <button class="player-button shuffle-button" id="shuffle-toggle" title="Перемешать треки">⤨</button>
@@ -277,6 +279,15 @@
       <button class="text-button" id="playlist-menu-new">＋ Новый плейлист</button>
       <button class="text-button" id="playlist-menu-more">Выбрать несколько…</button>
     </div>
+  </div>
+
+  <div class="playlist-menu cover-menu" id="cover-menu" hidden role="menu" aria-label="Обложка трека">
+    <div class="menu-head">Обложка трека</div>
+    <div class="menu-list">
+      <button class="menu-row" data-cover-action="set" role="menuitem"><span class="menu-check">🖼</span><span class="menu-name">Выбрать картинку…</span></button>
+      <button class="menu-row" data-cover-action="reset" role="menuitem"><span class="menu-check">↺</span><span class="menu-name">Вернуть автоматическую</span></button>
+    </div>
+    <div class="menu-status" id="cover-menu-status"></div>
   </div>
 
   <script src="error-trap.js"></script>

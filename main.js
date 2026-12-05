@@ -11,6 +11,7 @@ const { VkLogin, probeToken } = require('./vk-login');
 const { CoverCache } = require('./covers');
 const { LoudnessStore } = require('./loudness-store');
 const { PlaylistStore, PlaylistError } = require('./playlists');
+const { dedupeLibrary } = require('./dedupe');
 
 // Путь по умолчанию пуст: библиотека появляется, только когда человек сам
 // выбрал папку. Раньше здесь стоял путь компьютера автора — на чужой машине
@@ -524,9 +525,67 @@ ipcMain.handle('covers:get', async (_event, artist, title) => {
       url: `cover://art/${encodeURIComponent(path.basename(hit.file))}`,
       artist: hit.artist,
       album: hit.album,
+      manual: await coverCache.isManual(artist, title).catch(() => false),
     };
   } catch {
     return null;
+  }
+});
+
+// Ручная обложка: человек выбирает картинку с диска, она сохраняется в тот же
+// кэш под тем же ключом «исполнитель + название». Синхронизация с ВК потом
+// увидит готовую обложку и не станет перезаписывать её своей.
+ipcMain.handle('covers:set', async (_event, artist, title) => {
+  if (!coverCache) return { state: 'error', message: 'Кэш обложек недоступен.' };
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: 'Выбрать обложку',
+    properties: ['openFile'],
+    filters: [{ name: 'Картинки', extensions: ['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp'] }],
+  });
+  if (result.canceled || !result.filePaths[0]) return { state: 'cancelled' };
+  const file = result.filePaths[0];
+  try {
+    const stat = await fs.stat(file);
+    // 20 МБ — уже не обложка, а фотография в полном разрешении. Ограничение
+    // защищает кэш от случайно выбранного огромного файла.
+    if (stat.size > 20 * 1024 * 1024) {
+      return { state: 'error', message: 'Файл больше 20 МБ — выберите картинку поменьше.' };
+    }
+    const buffer = await fs.readFile(file);
+    const ext = path.extname(file).toLowerCase();
+    const saved = await coverCache.put(artist, title, buffer, {
+      artist,
+      title,
+      source: 'manual',
+      ext,
+      minBytes: 1,
+    });
+    if (!saved) return { state: 'error', message: 'Не получилось прочитать картинку.' };
+    return { state: 'ok', url: `cover://art/${encodeURIComponent(path.basename(saved.file))}` };
+  } catch (error) {
+    return { state: 'error', message: error?.message || String(error) };
+  }
+});
+
+// «Вернуть автоматическую»: убираем ручную картинку, следующий запрос ищет
+// обложку в каталогах заново.
+ipcMain.handle('covers:reset', async (_event, artist, title) => {
+  if (!coverCache) return { state: 'error', message: 'Кэш обложек недоступен.' };
+  try {
+    await coverCache.forget(artist, title);
+    return { state: 'ok' };
+  } catch (error) {
+    return { state: 'error', message: error?.message || String(error) };
+  }
+});
+
+// Дешёвая проверка без похода в сеть: обложка поставлена вручную?
+ipcMain.handle('covers:manual', async (_event, artist, title) => {
+  if (!coverCache) return false;
+  try {
+    return await coverCache.isManual(artist, title);
+  } catch {
+    return false;
   }
 });
 
@@ -586,6 +645,26 @@ ipcMain.handle('loudness:get', async () => {
 ipcMain.handle('loudness:set', async (_event, entries) => {
   if (!loudnessStore) return 0;
   return loudnessStore.setMany(entries);
+});
+
+// Один трек — одна физическая копия. dryRun только считает, сколько можно
+// освободить: интерфейс спрашивает это до нажатия, чтобы цифра была видна.
+ipcMain.handle('library:dedupe', async (_event, options = {}) => {
+  const settings = await readSettings();
+  const libraryPath = settings.libraryPath || DEFAULT_LIBRARY;
+  if (!libraryPath) return { state: 'no-folder' };
+  try {
+    const report = await dedupeLibrary(libraryPath, { dryRun: Boolean(options.dryRun) });
+    if (!options.dryRun) {
+      libraryScanCache = { at: 0, path: '', library: null };
+      // После склейки размеры на диске изменились — следующий прогон синка
+      // должен увидеть новые файлы, а не помнить старые.
+      if (vkSync) vkSync.sizeIndex = null;
+    }
+    return { state: 'ok', ...report };
+  } catch (error) {
+    return { state: 'error', message: error?.message || String(error) };
+  }
 });
 
 ipcMain.handle('app:version', () => app.getVersion());
@@ -887,7 +966,9 @@ app.whenReady().then(() => {
   protocol.handle('cover', (request) => {
     const url = new URL(request.url);
     const name = path.basename(decodeURIComponent(url.pathname));
-    if (!/^[a-f0-9]{16}\.jpg$/.test(name)) {
+    // Обложка может быть jpg, png, webp: ручную картинку храним в её настоящем
+    // формате, иначе браузер откажется её показывать.
+    if (!/^[a-f0-9]{16}\.(jpg|jpeg|png|webp|gif|bmp)$/.test(name)) {
       return new Response('not found', { status: 404 });
     }
     return net.fetch(pathToFileURL(path.join(cacheDir, name)).toString());

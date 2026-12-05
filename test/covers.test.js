@@ -282,3 +282,46 @@ test('отказ одного каталога не мешает другому 
   await fs.rm(dir, { recursive: true, force: true });
   await fs.rm(dir2, { recursive: true, force: true });
 });
+
+// ---- Своя обложка трека ------------------------------------------------------
+
+test('ручная обложка сохраняется в своём формате и помечается как ручная', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vk-covers-manual-'));
+  const cache = new CoverCache(dir);
+  const png = Buffer.alloc(5000, 9);
+  const saved = await cache.put('Кровосток', 'Гуляй', png, { source: 'manual', ext: '.png', minBytes: 1 });
+  assert.ok(saved.file.endsWith('.png'));
+
+  // Расширение должно совпадать с содержимым: PNG с именем .jpg браузер не покажет.
+  assert.equal(await cache.isManual('Кровосток', 'Гуляй'), true);
+  const hit = await cache.get('Кровосток', 'Гуляй');
+  assert.ok(hit.file.endsWith('.png'));
+  assert.equal(hit.cached, true);
+  await fs.rm(dir, { recursive: true, force: true });
+});
+
+test('новая ручная обложка удаляет старый файл другого формата', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vk-covers-manual-'));
+  const cache = new CoverCache(dir);
+  const jpg = await cache.put('A', 'B', Buffer.alloc(5000, 1), { source: 'manual', ext: '.jpg', minBytes: 1 });
+  const png = await cache.put('A', 'B', Buffer.alloc(5000, 2), { source: 'manual', ext: '.png', minBytes: 1 });
+  assert.notEqual(jpg.file, png.file);
+  // Старого файла больше нет: иначе он навсегда остался бы мусором в кэше.
+  await assert.rejects(() => fs.access(jpg.file));
+  assert.equal((await fs.stat(png.file)).size, 5000);
+  await fs.rm(dir, { recursive: true, force: true });
+});
+
+test('«вернуть автоматическую» убирает и картинку, и запись о ручном выборе', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vk-covers-manual-'));
+  const cache = new CoverCache(dir);
+  const saved = await cache.put('A', 'B', Buffer.alloc(5000, 1), { source: 'manual', ext: '.jpg', minBytes: 1 });
+  assert.equal(await cache.isManual('A', 'B'), true);
+  assert.equal(await cache.forget('A', 'B'), true);
+  assert.equal(await cache.isManual('A', 'B'), false);
+  await assert.rejects(() => fs.access(saved.file));
+  // Следующий запрос пойдёт искать обложку заново, а не вспомнит «не нашли».
+  assert.equal(await cache.isMiss('A', 'B'), false);
+  await fs.rm(dir, { recursive: true, force: true });
+});
+
