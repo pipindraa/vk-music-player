@@ -234,23 +234,30 @@ function dedupeTracks(tracks) {
     // Место в порядке ВК достаётся файлу с «правильным» именем, а не тому, что
     // раньше попался при обходе: иначе «Song (2).mp3» вставал на место трека,
     // а «Song.mp3» уезжал в конец.
+    const pushVersion = (extra) => {
+      const number = (versions.get(identity) || 1) + 1;
+      versions.set(identity, number);
+      out.push({ ...extra, addedOrder: null, altVersion: number, title: `${extra.title} (версия ${number})` });
+      return out.length - 1;
+    };
     if (sameKey !== undefined) {
       const primary = out[sameKey];
-      const previous = { ...primary };
       if (fileRank(track) < fileRank(primary)) {
+        const previous = { ...primary };
         Object.assign(track, {
           addedOrder: primary.addedOrder ?? null,
           inMyMusic: primary.inMyMusic || track.inMyMusic,
           inVk: primary.inVk || track.inVk,
         });
         out[sameKey] = track;
-        const number = (versions.get(identity) || 1) + 1;
-        versions.set(identity, number);
-        out.push({ ...previous, addedOrder: null, altVersion: number, title: `${previous.title} (версия ${number})` });
+        // Прежний файл стал версией — его инод тоже надо запомнить, иначе его
+        // жёсткая ссылка придёт позже и создаст ещё одну строку.
+        const index = pushVersion(previous);
+        const previousFile = fileIdentity(previous);
+        if (previousFile !== null) byFile.set(previousFile, index);
       } else {
-        const number = (versions.get(identity) || 1) + 1;
-        versions.set(identity, number);
-        out.push({ ...track, addedOrder: null, altVersion: number, title: `${track.title} (версия ${number})` });
+        const index = pushVersion(track);
+        if (fileId !== null) byFile.set(fileId, index);
       }
       continue;
     }
