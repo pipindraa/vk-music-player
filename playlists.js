@@ -41,6 +41,41 @@ function normalizeKeys(keys) {
   return [...new Set((Array.isArray(keys) ? keys : [keys]).map(normalizeKey).filter(Boolean))];
 }
 
+// Чьи это подборки и как они выглядят. ВК отдаёт владельца и обложку вместе с
+// подборкой, и без них человек не отличает свои подборки от чужих, а лицом
+// подборки становится случайный трек. Поля необязательные: старые базы (и
+// базы с другого компьютера) приходят без них — тогда остаётся только имя.
+function normalizeOwner(value) {
+  const owner = value && typeof value === 'object' ? value : {};
+  const id = Number(owner.id);
+  const name = String(owner.name || '').trim();
+  const photo = String(owner.photo || '').trim();
+  if (!Number.isFinite(id) && !name && !photo) return null;
+  return {
+    id: Number.isFinite(id) ? id : null,
+    name: name.slice(0, 120),
+    // Ссылки бывают длинными, но не бесконечными: мусор в базе не нужен.
+    photo: /^https?:\/\//i.test(photo) ? photo.slice(0, 500) : '',
+  };
+}
+
+// Обложка подборки из ВК: адрес картинки, а не файл. Локальный кэш заполнит
+// main-процесс, когда картинку действительно понадобится показать.
+function normalizeCover(value) {
+  const cover = String(value || '').trim();
+  return /^https?:\/\//i.test(cover) ? cover.slice(0, 500) : '';
+}
+
+function normalisePlaylist(item) {
+  return {
+    name: item.name.trim(),
+    editable: item.editable !== false,
+    trackIds: normalizeKeys(item.trackIds || []),
+    owner: normalizeOwner(item.owner),
+    cover: normalizeCover(item.cover),
+  };
+}
+
 class PlaylistError extends Error {
   constructor(code, message) {
     super(message);
@@ -109,11 +144,7 @@ class PlaylistStore {
         version: VERSION,
         playlists: raw.playlists
           .filter((item) => item && typeof item.name === 'string' && item.name.trim())
-          .map((item) => ({
-            name: item.name.trim(),
-            editable: item.editable !== false,
-            trackIds: normalizeKeys(item.trackIds || []),
-          })),
+          .map((item) => normalisePlaylist(item)),
       };
     } else if (raw && typeof raw === 'object') {
       data = fromLegacy(raw);
@@ -172,7 +203,7 @@ class PlaylistStore {
     const clean = normalizeName(name);
     await this.load();
     if (this.find(clean)) throw new PlaylistError('exists', `Плейлист «${clean}» уже есть.`);
-    const playlist = { name: clean, editable: true, trackIds: [] };
+    const playlist = { name: clean, editable: true, trackIds: [], owner: null, cover: '', mine: true };
     this.cache.playlists.push(playlist);
     await this.save();
     return { name: clean, editable: true };
@@ -299,39 +330,54 @@ class PlaylistStore {
   }
 
   // Помощник для миграции: создаёт запись, если её нет, и сливает ключи.
-  async ensure(name, { editable = false, keys = [] } = {}) {
+  async ensure(name, { editable = false, keys = [], meta = {} } = {}) {
     const clean = normalizeName(name);
     await this.load();
     let playlist = this.find(clean);
     if (!playlist) {
-      playlist = { name: clean, editable, trackIds: [] };
+      playlist = { name: clean, editable, trackIds: [], owner: null, cover: '' };
       this.cache.playlists.push(playlist);
     }
     const have = new Set(playlist.trackIds);
     for (const key of normalizeKeys(keys)) {
       if (!have.has(key)) { have.add(key); playlist.trackIds.push(key); }
     }
+    this.applyVkMeta(playlist, meta);
     return playlist;
   }
 
   // Синхронизация подборки из ВК: состав заменяется целиком, чтобы удалённое
   // в ВК уходило и из плеера. Свою (редактируемую) подборку так не трогаем:
   // в ней могут быть треки, добавленные вручную.
-  async syncFromVk(name, keys) {
+  async syncFromVk(name, keys, meta = {}) {
     const clean = normalizeName(name);
     await this.load();
     let playlist = this.find(clean);
     if (!playlist) {
-      playlist = { name: clean, editable: false, trackIds: [] };
+      playlist = { name: clean, editable: false, trackIds: [], owner: null, cover: '' };
       this.cache.playlists.push(playlist);
     } else if (playlist.editable) {
       // Свою подборку только дополняем: удаление из ВК не должно стирать
       // треки, которые человек добавил в неё вручную.
-      return this.addKeys(clean, keys);
+      const result = await this.addKeys(clean, keys);
+      this.applyVkMeta(playlist, meta);
+      await this.save();
+      return result;
     }
     playlist.trackIds = normalizeKeys(keys);
+    this.applyVkMeta(playlist, meta);
     await this.save();
     return { added: playlist.trackIds.length, already: 0 };
+  }
+
+  // Автор и обложка приходят с каждой синхронизацией: у своих подборок автор —
+  // сам человек, у чужих — владелец из ВК. Не затираем данные, которых в этот
+  // раз ВК не прислал.
+  applyVkMeta(playlist, meta = {}) {
+    if (!playlist || typeof playlist !== 'object') return;
+    if (meta.owner !== undefined) playlist.owner = normalizeOwner(meta.owner);
+    if (meta.cover !== undefined) playlist.cover = normalizeCover(meta.cover);
+    if (meta.mine !== undefined) playlist.mine = Boolean(meta.mine);
   }
 }
 

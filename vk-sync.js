@@ -332,6 +332,105 @@ class VkSync {
     }
   }
 
+  // Длительность mp3 в секундах, без внешних программ: читаем первые кадры и
+  // считаем, сколько сэмплов они содержат. Битые/нечитаемые файлы дают 0 —
+  // тогда сравнение по длительности не срабатывает, и трек скачивается как
+  // раньше (хуже только повторная копия, а не потеря трека).
+  async probeDuration(filePath) {
+    let handle;
+    try {
+      handle = await fs.open(filePath, 'r');
+    } catch {
+      return 0;
+    }
+    try {
+      const head = Buffer.alloc(10);
+      await handle.read(head, 0, 10, 0);
+      let offset = 0;
+      // ID3v2: размер синхробезопасный, по семь бит на байт.
+      if (head.subarray(0, 3).toString('latin1') === 'ID3') {
+        offset = 10 + ((head[6] & 0x7f) << 21) + ((head[7] & 0x7f) << 14) + ((head[8] & 0x7f) << 7) + (head[9] & 0x7f);
+      }
+      const BITRATES = [
+        [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320], // MPEG1
+        [0, 32, 48, 56, 64, 80, 96, 112, 128, 144, 160, 176, 192, 224, 256], // MPEG2/2.5
+      ];
+      const RATES = [
+        [44100, 48000, 32000], // MPEG1
+        [22050, 24000, 16000], // MPEG2
+        [11025, 12000, 8000], // MPEG2.5
+      ];
+      const chunk = Buffer.alloc(16384);
+      const { bytesRead } = await handle.read(chunk, 0, chunk.length, offset);
+      if (bytesRead < 4) return 0;
+
+      let frames = 0;
+      let samplesPerFrame = 576;
+      let rate = 0;
+      let consumed = 0;
+      let position = 0;
+      while (position + 4 <= bytesRead) {
+        const a = chunk[position];
+        const b = chunk[position + 1];
+        if (a === 0xff && (b & 0xe0) === 0xe0) {
+          const versionBits = (b >> 3) & 0x03;
+          const layerBits = (b >> 1) & 0x03;
+          const versionIndex = versionBits === 3 ? 0 : versionBits === 2 ? 1 : versionBits === 0 ? 2 : -1;
+          // Layer III (биты 01), MPEG1/2/2.5 — то, что лежит в mp3-файлах ВК.
+          if (versionIndex >= 0 && layerBits === 1) {
+            const bitrate = BITRATES[versionBits === 3 ? 0 : 1][(chunk[position + 2] >> 4) & 0x0f];
+            const frameRate = RATES[versionIndex][(chunk[position + 2] >> 2) & 0x03] || 0;
+            const padding = (chunk[position + 2] >> 1) & 0x01;
+            if (bitrate && frameRate) {
+              const frameSamples = versionBits === 3 ? 1152 : 576;
+              const frameLength = Math.floor(((versionBits === 3 ? 144 : 72) * bitrate * 1000) / frameRate) + padding;
+              if (frameLength >= 4) {
+                if (!rate) { rate = frameRate; samplesPerFrame = frameSamples; }
+                // Xing/Info лежит в первом кадре и знает точное число кадров —
+                // это точнее, чем считать по среднему размеру кадра (VBR).
+                if (!frames) {
+                  const mono = ((chunk[position + 3] >> 6) & 0x03) === 3;
+                  const sideInfo = versionBits === 3 ? (mono ? 17 : 32) : (mono ? 9 : 17);
+                  const tagAt = position + 4 + sideInfo;
+                  const tag = chunk.toString('latin1', tagAt, tagAt + 4);
+                  if (tag === 'Xing' || tag === 'Info') {
+                    const flags = chunk.readUInt32BE(tagAt + 4);
+                    if (flags & 0x01) {
+                      const totalFrames = chunk.readUInt32BE(tagAt + 8);
+                      if (totalFrames > 0) return (totalFrames * frameSamples) / frameRate;
+                    }
+                  }
+                }
+                frames += 1;
+                consumed += frameLength;
+                position += frameLength;
+                continue;
+              }
+            }
+          }
+        }
+        position += 1;
+      }
+      if (!frames || !rate || !consumed) return 0;
+      // Без Xing-заголовка считаем по среднему кадру: для CBR это точно, для
+      // VBR — в пределах тех же двух процентов, что и допуск сравнения.
+      const size = (await handle.stat()).size;
+      let audioBytes = size - offset;
+      // ID3v1 в конце файла: 128 байт тега, они не звук.
+      const tail = Buffer.alloc(3);
+      if (size > 128) {
+        await handle.read(tail, 0, 3, size - 128).catch(() => {});
+        if (tail.toString('latin1') === 'TAG') audioBytes -= 128;
+      }
+      const totalFrames = audioBytes / (consumed / frames);
+      return (totalFrames * samplesPerFrame) / rate;
+    } catch {
+      return 0;
+    } finally {
+      await handle.close().catch(() => {});
+    }
+  }
+
   // Сопоставляет записи ВК с файлами на диске: ключ трека и имя файла.
   // directory по умолчанию — «Моя музыка»; для подборки передаётся её папка.
   async plan(token, options = {}) {
@@ -539,7 +638,7 @@ class VkSync {
   //
   // shared=true означает, что папка общая с библиотекой: удалять из неё файлы
   // по составу подборки нельзя, иначе трек пропал бы из «Моей музыки».
-  async #syncFolder({ records, directory, remembered, managed, pending = null, downloadFiles, coverLimit, label, summary, shared = false }) {
+  async #syncFolder({ records, directory, remembered, managed, pending = null, downloadFiles, coverLimit, label, summary, shared = false, existingMeta = null }) {
     const local = {
       records: sortByDate(records),
       present: [],
@@ -567,6 +666,41 @@ class VkSync {
       if (first) { aliasOf.set(audioId(audio), audioId(first)); continue; }
       byUnit.set(unit, audio);
     }
+    // Длительности файлов, которые уже лежат рядом: «Буерак - Культ тела (2)»
+    // от старых прогонов — это тот же трек, что и «Культ тела.mp3», и качать
+    // третий раз его не нужно. Считать длительность каждого файла дорого, поэтому
+    // читаем только у имён-кандидатов: «Исполнитель - Название» и «… (2)» к нему.
+    const durationCache = new Map();
+    const durationOf = async (name) => {
+      const lower = name.toLocaleLowerCase();
+      if (!durationCache.has(lower)) {
+        let seconds = 0;
+        try {
+          seconds = Number(await this.probeDuration(path.join(directory, name))) || 0;
+        } catch { seconds = 0; }
+        durationCache.set(lower, seconds);
+      }
+      return durationCache.get(lower);
+    };
+    const sameSong = (audio, fileDuration) => {
+      if (!audio.duration || !fileDuration) return false;
+      const diff = Math.abs(audio.duration - fileDuration);
+      // Два процента — это точность самого ВК: секунда на трёхминутном треке.
+      return diff <= Math.max(2, audio.duration * 0.02);
+    };
+    // Файл, который уже есть в папке под видом « (2)»/« (3)»: тот же
+    // исполнитель и название, та же длительность. Такой файл переиспользуем,
+    // а не качаем ещё одну копию.
+    const findNumberedTwin = async (audio) => {
+      const stem = safeFileName(audio.artist || '', audio.title || '').replace(/\.mp3$/i, '');
+      // Точные имена уже проверил byKey; ищем только вариации с номером.
+      for (const [lower, name] of byName) {
+        const match = lower.match(/^(.*) \(\d+\)$/);
+        if (!match || match[1] !== stem.toLocaleLowerCase()) continue;
+        if (sameSong(audio, await durationOf(name))) return name;
+      }
+      return null;
+    };
     const unique = local.records.filter((audio) => !aliasOf.has(audioId(audio)));
     for (const audio of unique) {
       const key = audioId(audio);
@@ -576,8 +710,18 @@ class VkSync {
       const saved = remembered[key];
       const found = [saved, expected, byKey.get(trackKey(artist, title))]
         .find((name) => name && byName.has(name.toLocaleLowerCase()));
-      if (found) local.present.push({ key, artist, title, file: byName.get(found.toLocaleLowerCase()), audio });
-      else local.missing.push({ key, artist, title, expected, audio });
+      if (found) {
+        local.present.push({ key, artist, title, file: byName.get(found.toLocaleLowerCase()), audio });
+        continue;
+      }
+      const twin = await findNumberedTwin(audio);
+      if (twin) {
+        // Файл уже лежит (под старым именем с номером): считаем найденным и
+        // запоминаем под этим именем, чтобы больше никогда не докачивать.
+        local.present.push({ key, artist, title, file: twin, audio });
+        continue;
+      }
+      local.missing.push({ key, artist, title, expected, audio });
     }
     // Все записи, включая дубли: иначе запись-дубль попадёт в «удалённые» и
     // синхронизация снесёт файл, которым пользуется её же близнец.
@@ -812,6 +956,23 @@ class VkSync {
       }
       for (const playlist of list) {
         const folder = this.folderForPlaylist(playlist.title);
+        // Владелец и обложка — для интерфейса: он показывает, чья это подборка
+        // и как она выглядит в ВК, вместо случайной обложки первого трека.
+        const meta = {
+          owner: {
+            id: playlist.owner_id ?? null,
+            // ВК отдаёт либо имя целиком, либо имя и фамилию по отдельности.
+            name: [playlist.owner_first_name, playlist.owner_last_name]
+              .filter(Boolean).join(' ') || playlist.owner_name || '',
+            photo: playlist.photo?.photo_300 || playlist.photo?.photo_200
+              || playlist.photo?.photo_100 || playlist.photo || '',
+          },
+          cover: playlist.photo_recommended?.photo_300 || playlist.photo_recommended?.photo_270
+            || playlist.photo?.photo_300 || playlist.photo?.photo_270
+            || playlist.photo_recommended?.photo_200 || playlist.photo?.photo_200 || '',
+          // Свои — те, чей владелец совпадает с аккаунтом, с которого идёт синк.
+          mine: ownerId != null && playlist.owner_id === ownerId,
+        };
         // directory — общая папка музыки; folder остаётся ключом памяти, чтобы
         // прошлые прогоны не пришлось сбрасывать.
         const directory = this.targetDir;
@@ -853,13 +1014,16 @@ class VkSync {
           summary.failed.push({ artist: '', title: playlist.title, reason: error?.message || String(error), playlist: folder });
         }
         // Состав подборки в базу: ключи считаются из самих записей ВК, поэтому
-        // не зависят от того, скачался файл или нет. Если синхронизация прошла
-        // без ошибок, состав заменяется целиком — удалённое в ВК уходит и из
-        // плеера. При сбое состав только дополняется, чтобы не потерять треки.
+        // не зависят от того, скачался файл или нет.
         const keys = [...new Set(items.map((item) => keyOf(item.artist, item.title)).filter(Boolean))];
+        // Автор и обложка едут в summary вместе с составом: main-процесс
+        // положит их в базу подборок, откуда их берёт интерфейс.
         summary.playlists.push({
           title: playlist.title,
           folder,
+          owner: meta.owner,
+          cover: meta.cover,
+          mine: meta.mine,
           total: summary.total - before.total,
           present: summary.present - before.present,
           missing: summary.missing - before.missing,
@@ -874,7 +1038,6 @@ class VkSync {
         this.emit({ type: 'playlist-done', playlist: playlist.title, folder, ...summary.playlists[summary.playlists.length - 1] });
       }
     }
-
     state.lastSyncAt = summary.lastSyncAt;
     state.lastError = summary.failed.length
       ? `Не скачалось: ${summary.failed.length}`

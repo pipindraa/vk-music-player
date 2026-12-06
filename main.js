@@ -218,9 +218,11 @@ async function rememberVkPlaylists(summary) {
     // записью рядом с уже существующей, где «/» заменён на «_».
     const name = entry?.folder || entry?.title;
     if (!name || !Array.isArray(entry.keys)) continue;
+    // Кто владелец и какая обложка — приходит с каждой синхронизацией из ВК.
+    const meta = { owner: entry.owner, cover: entry.cover, mine: entry.mine };
     try {
-      if (entry.complete) await store.syncFromVk(name, entry.keys);
-      else if (entry.keys.length) await store.ensure(name, { editable: false, keys: entry.keys });
+      if (entry.complete) await store.syncFromVk(name, entry.keys, meta);
+      else if (entry.keys.length) await store.ensure(name, { editable: false, keys: entry.keys, meta });
     } catch (error) {
       // Служебное имя («Моя музыка») или слишком длинное: подборку не заводим,
       // но остальные подборки и сама синхронизация должны пройти.
@@ -403,7 +405,7 @@ function emptyLibrary(root, playlists = []) {
     uniqueTracks: [],
     hasVkOrder: false,
     playlists: [
-      { name: 'Моя музыка', count: 0, collection: 'myMusic', editable: false },
+      { name: 'Моя музыка', count: 0, collection: 'myMusic', editable: false, owner: null, cover: '', mine: true },
       ...playlists
         .filter((item) => item?.name)
         .map((item) => ({
@@ -411,6 +413,9 @@ function emptyLibrary(root, playlists = []) {
           count: 0,
           collection: 'playlist',
           editable: item.editable !== false,
+          owner: item.owner || null,
+          cover: item.cover || '',
+          mine: item.mine ?? (item.editable !== false),
         })),
     ],
   };
@@ -629,12 +634,61 @@ ipcMain.handle('covers:manual', async (_event, artist, title) => {
   }
 });
 
-// Обложка плейлиста: у подборок нет своего artwork, поэтому берём картинку
-// любого трека из неё — сначала из кэша, затем из сети по первым трекам.
+// Обложка плейлиста из ВК: качаем картинку подборки один раз в общий кэш
+// обложек под отдельным ключом «playlist:…», дальше она отдаётся с диска.
+// Отдельный префикс не даёт обложке подборки перезаписать обложку трека.
+async function playlistCoverFromVk(coverUrl, name) {
+  if (!coverUrl || !coverCache) return null;
+  const index = await coverCache.load();
+  // Ключ и файл с префиксом «pl-»: маска протокола cover:// допускает ровно
+  // такой формат, и обложка подборки не перепутается с обложкой трека.
+  const key = `pl-${CoverCache.key(name, 'vk-cover')}`;
+  const cached = index[key];
+  if (cached) {
+    const file = path.join(coverCache.directory, cached.file);
+    try {
+      await fs.access(file);
+      return { url: `cover://art/${encodeURIComponent(path.basename(file))}` };
+    } catch {
+      delete index[key];
+    }
+  }
+  try {
+    const response = await net.fetch(coverUrl, {
+      headers: { 'User-Agent': 'MoyaMuzyka/1.0 (local music player)' },
+    });
+    if (!response.ok) return null;
+    const type = (response.headers.get('content-type') || '').toLowerCase();
+    const ext = type.includes('png') ? '.png' : type.includes('webp') ? '.webp' : type.includes('gif') ? '.gif' : '.jpg';
+    const buffer = Buffer.from(await response.arrayBuffer());
+    // Обложки меньше килобайта не бывают: мусор в кэш не берём.
+    if (buffer.length < 1024) return null;
+    await fs.mkdir(coverCache.directory, { recursive: true });
+    const file = `${key}${ext}`;
+    await fs.writeFile(path.join(coverCache.directory, file), buffer);
+    index[key] = { file, artist: name, title: '', source: 'playlist' };
+    await coverCache.persist();
+    return { url: `cover://art/${encodeURIComponent(file)}` };
+  } catch {
+    // Сеть недоступна — плитка покажет запасную картинку, не ошибку.
+    return null;
+  }
+}
+
+// Обложка плейлиста: своя из ВК главнее всего, затем картинка трека из него —
+// сначала из кэша, затем из сети по первым трекам.
 ipcMain.handle('covers:playlist', async (_event, playlistName) => {
   if (!coverCache) return null;
+  let vkCover = '';
   let tracks = [];
   try {
+    const settings = await readSettings();
+    const store = playlistsFor(settings.libraryPath || DEFAULT_LIBRARY);
+    const playlists = (await store.load()).playlists;
+    const wanted = String(playlistName || '').toLocaleLowerCase();
+    const playlist = playlists.find((item) => item.name === playlistName)
+      || playlists.find((item) => item.name.toLocaleLowerCase() === wanted);
+    vkCover = playlist?.cover || '';
     const library = await scannedLibrary();
     tracks = (library.tracks || []).filter(
       (track) => (track.playlists || []).includes(playlistName) || track.playlist === playlistName,
@@ -642,8 +696,11 @@ ipcMain.handle('covers:playlist', async (_event, playlistName) => {
   } catch {
     return null;
   }
-  if (!tracks.length) return null;
 
+  const fromVk = await playlistCoverFromVk(vkCover, playlistName);
+  if (fromVk) return fromVk;
+
+  if (!tracks.length) return null;
   const cached = await libraryCoverFromCache(tracks);
   if (cached) return cached;
 
@@ -1019,7 +1076,7 @@ app.whenReady().then(() => {
     const name = path.basename(decodeURIComponent(url.pathname));
     // Обложка может быть jpg, png, webp: ручную картинку храним в её настоящем
     // формате, иначе браузер откажется её показывать.
-    if (!/^[a-f0-9]{16}\.(jpg|jpeg|png|webp|gif|bmp)$/.test(name)) {
+    if (!/^(?:[a-f0-9]{16}|pl-[a-f0-9]{16})\.(jpg|jpeg|png|webp|gif|bmp)$/.test(name)) {
       return new Response('not found', { status: 404 });
     }
     return net.fetch(pathToFileURL(path.join(cacheDir, name)).toString());

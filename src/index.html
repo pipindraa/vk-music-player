@@ -2,7 +2,7 @@
 <html lang="ru">
 <head>
   <meta charset="UTF-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' cover: data:; media-src 'self' file:; style-src 'self' 'unsafe-inline'; script-src 'self';">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' cover: data: https:; media-src 'self' file:; style-src 'self' 'unsafe-inline'; script-src 'self';">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Моя музыка</title>
   <link rel="stylesheet" href="styles.css">
@@ -23,16 +23,11 @@
         <button class="nav-item" data-view="myMusic"><span class="nav-icon">♫</span>Моя музыка</button>
         <button class="nav-item" data-view="artists"><span class="nav-icon">☺</span>Музыканты</button>
         <button class="nav-item" data-view="recent"><span class="nav-icon">◷</span>Недавно слушали</button>
-        <button class="nav-item" data-view="favorites"><span class="nav-icon">♡</span>Любимые</button>
+        <button class="nav-item" data-view="playlists"><span class="nav-icon">☰</span>Плейлисты</button>
       </nav>
 
-      <div class="sidebar-heading">
-        <span>Плейлисты</span>
-        <button class="icon-button" id="refresh-library" title="Обновить библиотеку">↻</button>
-      </div>
-      <div class="playlist-nav" id="playlist-nav"></div>
-
       <div class="sidebar-footer">
+        <button class="settings-button" id="refresh-library" title="Перечитать папку с музыкой"><span>↻</span>Обновить библиотеку</button>
         <button class="settings-button" id="choose-folder"><span>⚙</span>Выбрать папку</button>
         <button class="settings-button" id="dedupe-tracks" title="Один трек — одна копия на диске"><span>⧉</span>Убрать дубликаты</button>
         <button class="settings-button" id="normalize-toggle" title="Громкость выровнена"><span>≡</span>Одинаковая громкость</button>
@@ -112,6 +107,14 @@
           </label>
         </div>
         <div class="artist-list" id="artist-list"></div>
+      </section>
+
+      <section class="playlists-page" id="playlists-page" hidden>
+        <div class="artist-list-head">
+          <h2>Все плейлисты <span id="playlists-total"></span></h2>
+          <button class="text-button" id="playlist-create-page" title="Создать свой плейлист">＋ Новый плейлист</button>
+        </div>
+        <div class="playlist-grid wide" id="playlists-page-grid"></div>
       </section>
 
       <section class="toolbar">

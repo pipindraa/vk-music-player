@@ -27,7 +27,6 @@ const state = {
   contextShuffled: false,
   shuffle: localStorage.getItem('shuffle') === '1',
   recent: JSON.parse(localStorage.getItem('recentTracks') || '[]'),
-  favorites: new Set(JSON.parse(localStorage.getItem('favoriteTracks') || '[]')),
   appVersion: null,
   covers: new Map(),
   coverQueue: [],
@@ -151,8 +150,8 @@ function visibleTracks() {
   if (state.playlist) source = uniqueTracks().filter((track) => trackInPlaylist(track, state.playlist));
   else if (state.artist) source = uniqueTracks().filter((track) => track.artist === state.artist);
   else if (state.view === 'recent') source = state.recent.map((ref) => findByRef(ref)).filter(Boolean);
-  else if (state.view === 'favorites') source = uniqueTracks().filter((track) => state.favorites.has(trackRef(track)));
   else if (state.view === 'myMusic') source = uniqueTracks().filter((track) => track.inMyMusic !== false);
+  else if (state.view === 'playlists') source = uniqueTracks();
   else if (state.view === 'home') source = uniqueTracks();
   else source = uniqueTracks();
   const query = state.search.trim().toLocaleLowerCase();
@@ -193,7 +192,7 @@ function sectionTitle() {
   if (state.playlist) return state.playlist;
   if (state.artist) return state.artist;
   if (state.view === 'recent') return 'Недавно слушали';
-  if (state.view === 'favorites') return 'Любимые треки';
+  if (state.view === 'playlists') return 'Плейлисты';
   if (state.view === 'myMusic') return 'Моя музыка';
   if (state.view === 'artists') return 'Музыканты';
   if (state.searchAll && state.search.trim()) return `Поиск: ${state.search.trim()}`;
@@ -209,7 +208,7 @@ function updateHeader(tracks) {
   $('#list-meta').textContent = `${tracks.length} ${pluralBy(tracks.length, 'композиция', 'композиции', 'композиций')}`;
   $('#hero-title').textContent = title;
   const actions = document.querySelector('.page-actions');
-  if (actions) actions.hidden = home || state.view === 'artists' || Boolean(state.library?.folderMissing);
+  if (actions) actions.hidden = home || state.view === 'artists' || state.view === 'playlists' || Boolean(state.library?.folderMissing);
   if (home && state.library) {
     const playlists = realPlaylists().length;
     const artists = artistSummary().length;
@@ -242,11 +241,9 @@ function updateHeader(tracks) {
         ? 'музыкант'
         : state.view === 'recent'
           ? 'история'
-          : state.view === 'favorites'
-            ? 'любимые'
-            : state.view === 'myMusic'
-              ? 'ваша коллекция'
-              : 'вся библиотека';
+          : state.view === 'myMusic'
+            ? 'ваша коллекция'
+            : 'вся библиотека';
     $('#hero-subtitle').textContent = state.search
       ? `${total} ${pluralTracks(total)} по запросу «${state.search.trim()}»`
       : `${total} ${pluralTracks(total)} · ${kind}`;
@@ -279,6 +276,25 @@ function playlistCoverMarkup(name) {
   return `<span class="playlist-cover art-placeholder"><span>${escapeHtml(initial || '♫')}</span></span>`;
 }
 
+// Кто автор подборки: у своих — человек, у чужих — владелец из ВК.
+// Без подписи всё выглядело одинаково, и было не понять, чьи это подборки.
+function playlistOwnerLabel(playlist) {
+  if (playlist?.mine || playlist?.editable) {
+    return { label: 'Моя', photo: '' };
+  }
+  const owner = playlist?.owner;
+  if (owner?.name) return { label: owner.name, photo: owner.photo || '' };
+  return { label: 'Из ВК', photo: '' };
+}
+
+function playlistOwnerMarkup(playlist) {
+  const { label, photo } = playlistOwnerLabel(playlist);
+  const avatar = photo
+    ? `<img class="owner-photo" src="${escapeHtml(photo)}" alt="" loading="lazy" draggable="false" referrerpolicy="no-referrer">`
+    : '<span class="owner-photo owner-photo-empty">♫</span>';
+  return `<span class="tile-owner">${avatar}<span class="owner-name">${escapeHtml(label)}</span></span>`;
+}
+
 // Аватар музыканта живёт в том же кэше обложек. Брать его из состояния, а не
 // только подставлять в DOM, обязательно: главная перерисовывается на каждый
 // переход, и вставленная картинка иначе пропадала бы до следующей загрузки.
@@ -289,16 +305,22 @@ function artistCoverMarkup(name) {
   return `<span class="artist-art art-placeholder"><span>${escapeHtml(initial || '♫')}</span></span>`;
 }
 
-function renderSidebar() {
-  const nav = $('#playlist-nav');
-  nav.innerHTML = realPlaylists().map((playlist) => `
-    <button class="playlist-item ${state.playlist === playlist.name ? 'active' : ''}" data-playlist="${escapeHtml(playlist.name)}">
-      ${playlistCoverMarkup(playlist.name)}
-      <span class="playlist-name">${escapeHtml(playlist.name)}</span><small>${playlist.count}</small>
-    </button>`).join('');
-  nav.querySelectorAll('[data-playlist]').forEach((button) => button.addEventListener('click', () => {
-    openPlaylist(button.dataset.playlist);
-  }));
+// Раздел «Плейлисты»: плитки с обложкой из ВК, автором и числом треков.
+function renderPlaylistsPage() {
+  const page = $('#playlists-page');
+  if (!page) return;
+  const active = state.view === 'playlists';
+  page.hidden = !active;
+  if (!active) return;
+  const playlists = realPlaylists();
+  $('#playlists-total').textContent = `${playlists.length} ${pluralBy(playlists.length, 'плейлист', 'плейлиста', 'плейлистов')}`;
+  $('#playlists-page-grid').innerHTML = playlists.map((playlist) => `
+    <button class="playlist-tile" data-open-playlist="${escapeHtml(playlist.name)}">
+      <span class="tile-art">${playlistCoverMarkup(playlist.name)}</span>
+      <span class="tile-name">${escapeHtml(playlist.name)}</span>
+      ${playlistOwnerMarkup(playlist)}
+      <span class="tile-count">${playlist.count} ${pluralTracks(playlist.count)}</span>
+    </button>`).join('') || '<div class="shelf-empty">Плейлистов пока нет</div>';
   queuePlaylistCovers();
 }
 
@@ -368,6 +390,7 @@ function renderHome() {
     <button class="playlist-tile" data-open-playlist="${escapeHtml(playlist.name)}">
       <span class="tile-art">${playlistCoverMarkup(playlist.name)}</span>
       <span class="tile-name">${escapeHtml(playlist.name)}</span>
+      ${playlistOwnerMarkup(playlist)}
       <span class="tile-count">${playlist.count} ${pluralTracks(playlist.count)}</span>
     </button>`).join('') || '<div class="shelf-empty">Плейлистов пока нет</div>';
 
@@ -382,6 +405,7 @@ function renderHome() {
   const more = $('#artists-more');
   if (more) more.hidden = artists.length <= 12;
   queueArtistCovers(visible);
+  queuePlaylistCovers();
 }
 
 // Раздел «Музыканты»: полный список с фильтром. Сортировка по числу треков —
@@ -420,11 +444,9 @@ function queueArtistCovers(artists) {
   pumpCovers();
 }
 
-// Обложка плейлиста — обложка одного из его треков: у плейлистов нет
-// собственного artwork, поэтому лицо подборки задаёт первая композиция
-// с найденной картинкой. Если у первого трека обложки нет, пробуем следующие.
-// Уже занятые другими подборками картинки пропускаем: два одинаковых
-// квадрата в списке выглядят как ошибка.
+// Обложки-запасные для подборок: лицо подборки задаёт первый трек
+// с найденной картинкой. Уже занятые другими подборками картинки
+// пропускаем: два одинаковых квадрата в списке выглядят как ошибка.
 function usedPlaylistCovers(exceptKey) {
   const used = new Set();
   for (const [key, url] of state.covers) {
@@ -436,38 +458,12 @@ function usedPlaylistCovers(exceptKey) {
 
 function queuePlaylistCovers() {
   if (!state.library) return;
-  for (const playlist of realPlaylists()) {
-    const key = `playlist\u0000${playlist.name}`;
-    if (state.covers.has(key) || state.coverMisses?.has(key)) continue;
-    if (state.coverQueue.some((item) => item.playlistKey === key)) continue;
-    const tracks = state.library.tracks.filter((item) => trackInPlaylist(item, playlist.name));
-    if (!tracks.length) continue;
-    // Сначала тот трек, чья обложка уже загружена в этой сессии и свободна.
-    const used = usedPlaylistCovers(key);
-    const known = tracks.find((item) => {
-      const url = state.covers.get(coverKey(item));
-      return url && !used.has(url);
-    });
-    if (known) {
-      const url = state.covers.get(coverKey(known));
-      state.covers.set(key, url);
-      applyPlaylistCover(key, url);
-      continue;
-    }
-    state.coverQueue.push({
-      ...tracks[0],
-      id: `playlist:${playlist.name}`,
-      playlistKey: key,
-      playlistCandidates: tracks.slice(0, 5),
-      playlistIndex: 0,
-    });
-  }
-  pumpCovers();
   requestPlaylistCovers();
 }
 
-// Плейлист без обложки в сессии: просим main-процесс поискать её в кэше
-// и, если нужно, в каталогах по трекам этой подборки.
+// Плейлист без обложки в сессии: main-процесс отдаёт сначала обложку самой
+// подборки из ВК, затем ищет по её трекам. Если и там пусто, добираем
+// обложку трека в самом рендерере: она уже могла загрузиться для списка.
 let playlistCoverJob = null;
 function requestPlaylistCovers() {
   if (playlistCoverJob) return;
@@ -484,12 +480,30 @@ function requestPlaylistCovers() {
         if (result?.url && !usedPlaylistCovers(key).has(result.url)) {
           state.covers.set(key, result.url);
           applyPlaylistCover(key, result.url);
-        } else {
-          (state.coverMisses ||= new Set()).add(key);
+          continue;
         }
-      } catch {
-        (state.coverMisses ||= new Set()).add(key);
+      } catch { /* сеть могла пропасть — попробуем треки */ }
+      // Запасной путь: лицо подборки задаёт первый трек с найденной картинкой.
+      const tracks = state.library.tracks.filter((item) => trackInPlaylist(item, playlist.name));
+      if (!tracks.length) { (state.coverMisses ||= new Set()).add(key); continue; }
+      const used = usedPlaylistCovers(key);
+      const known = tracks.find((item) => {
+        const url = state.covers.get(coverKey(item));
+        return url && !used.has(url);
+      });
+      if (known) {
+        const url = state.covers.get(coverKey(known));
+        state.covers.set(key, url);
+        applyPlaylistCover(key, url);
+        continue;
       }
+      state.coverQueue.push({
+        ...tracks[0],
+        id: `playlist:${playlist.name}`,
+        playlistKey: key,
+        playlistCandidates: tracks.slice(0, 5),
+        playlistIndex: 0,
+      });
     }
   })().finally(() => { playlistCoverJob = null; });
 }
@@ -506,7 +520,8 @@ function artMarkup(track, className = 'mini-art', { editable = true } = {}) {
 function renderTracks(options = {}) {
   const home = isHome();
   const artistsPage = state.view === 'artists';
-  const listVisible = !home && !artistsPage;
+  const playlistsPage = state.view === 'playlists';
+  const listVisible = !home && !artistsPage && !playlistsPage;
   const toolbar = document.querySelector('.toolbar');
   const section = document.querySelector('.track-section');
   if (toolbar) toolbar.hidden = !listVisible;
@@ -575,7 +590,7 @@ function appendTracksChunk() {
       <button class="row-play" data-play="${track.id}" title="Слушать">${state.current?.id === track.id && !audio.paused ? '❚❚' : '▶'}</button>
       <div class="track-main">${artMarkup(track)}<div class="track-text"><span class="track-title">${escapeHtml(track.title)}</span><span class="track-artist">${escapeHtml(track.artist)}</span></div></div>
       <span class="track-playlist">${escapeHtml((track.playlists || []).join(', '))}</span>
-      <div class="track-actions"><button data-add-track="${track.id}" title="Добавить в плейлист">＋</button><button data-favorite="${track.id}" title="В любимые">${state.favorites.has(trackRef(track)) ? '♥' : '♡'}</button></div>
+      <div class="track-actions"><button data-add-track="${track.id}" title="Добавить в плейлист">＋</button></div>
     </div>`).join('');
   list.insertAdjacentHTML('beforeend', html);
   state.renderedCount = from + slice.length;
@@ -602,13 +617,11 @@ function bindTrackListEvents() {
       if (index >= 0) playOrToggle(play.dataset.play, state.rendered);
       return;
     }
-    const favorite = event.target.closest('[data-favorite]');
-    if (favorite) { toggleFavorite(favorite.dataset.favorite); return; }
     const add = event.target.closest('[data-add-track]');
     if (add) { openPlaylistMenu({ trackIds: [add.dataset.addTrack], anchor: add }); return; }
     // Вся строка включает трек: попасть в маленькую кнопку ▶ неудобно, а
     // промах по строке раньше ничего не делал. Кнопки выше перехватывают клик
-    // первыми, поэтому «＋», «♡» и карандаш обложки работают как раньше.
+    // первыми, поэтому «＋» и карандаш обложки работают как раньше.
     const row = event.target.closest('[data-track-id]');
     if (row) {
       const index = state.rendered?.findIndex((track) => track.id === row.dataset.trackId) ?? -1;
@@ -637,7 +650,7 @@ function bindInfiniteTracks() {
   }, { passive: true });
 }
 
-function render(options = {}) { renderSidebar(); renderHome(); renderArtistsPage(); renderTracks(options); renderQueue(); syncNavState(); }
+function render(options = {}) { renderHome(); renderArtistsPage(); renderPlaylistsPage(); renderTracks(options); renderQueue(); syncNavState(); }
 
 // Подсветка навигации должна совпадать с тем, что на экране: плейлист и
 // музыкант открываются с главной, поэтому «Главная» остаётся подсвеченной.
@@ -652,9 +665,9 @@ function syncNavState() {
 
 function findTrack(id) { return state.library?.tracks.find((track) => track.id === id) || state.library?.uniqueTracks.find((track) => track.id === id); }
 
-// Ссылка на трек для «истории» и «любимых». Идентификатор файла зависит от
+// Ссылка на трек для «истории». Идентификатор файла зависит от
 // пути, а ключ — от исполнителя и названия, поэтому после переноса файлов в
-// общую папку история и любимые не теряются.
+// общую папку история не теряется.
 function trackRef(track) {
   return track?.key || track?.id || '';
 }
@@ -677,16 +690,13 @@ function migrateRefs() {
     return byId ? trackRef(byId) : ref;
   };
   const recent = [...new Set(state.recent.map(toKey))];
-  const favorites = new Set([...state.favorites].map(toKey));
-  const changed = recent.join('\u0000') !== state.recent.join('\u0000')
-    || favorites.size !== state.favorites.size
-    || [...favorites].some((ref) => !state.favorites.has(ref));
+  const changed = recent.join('\u0000') !== state.recent.join('\u0000');
   state.recent = recent;
-  state.favorites = favorites;
   if (changed) {
     localStorage.setItem('recentTracks', JSON.stringify(recent));
-    localStorage.setItem('favoriteTracks', JSON.stringify([...favorites]));
   }
+  // Раздел «Любимые» удалён: старый список из localStorage больше не нужен.
+  localStorage.removeItem('favoriteTracks');
 }
 
 // ---- Обложки ---------------------------------------------------------------
@@ -1147,17 +1157,6 @@ function setShuffle(enabled, { silent = false } = {}) {
   rebuildQueue();
 }
 
-function toggleFavorite(id) {
-  const track = findTrack(id);
-  const ref = trackRef(track) || id;
-  if (state.favorites.has(ref)) state.favorites.delete(ref); else state.favorites.add(ref);
-  localStorage.setItem('favoriteTracks', JSON.stringify([...state.favorites]));
-  // Обновляем только сердечко: полная перерисовка списка тут не нужна.
-  const isFavorite = state.favorites.has(ref);
-  document.querySelectorAll(`[data-favorite="${id}"]`).forEach((button) => { button.textContent = isFavorite ? '♥' : '♡'; });
-  if (state.view === 'favorites') renderTracks();
-}
-
 function nextTrack(direction = 1) {
   const source = state.contextTracks.length ? state.contextTracks : visibleTracks();
   if (!source.length) return;
@@ -1271,6 +1270,10 @@ $('#playlist-grid')?.addEventListener('click', (event) => {
   const tile = event.target.closest('[data-open-playlist]');
   if (tile) openPlaylist(tile.dataset.openPlaylist);
 });
+$('#playlists-page-grid')?.addEventListener('click', (event) => {
+  const tile = event.target.closest('[data-open-playlist]');
+  if (tile) openPlaylist(tile.dataset.openPlaylist);
+});
 $('#artist-grid')?.addEventListener('click', (event) => {
   const tile = event.target.closest('[data-open-artist]');
   if (tile) openArtist(tile.dataset.openArtist);
@@ -1296,6 +1299,7 @@ $('#artist-filter')?.addEventListener('input', (event) => {
   state.artistFilter = event.target.value;
   renderArtistsPage();
 });
+$('#playlist-create-page')?.addEventListener('click', createPlaylistPrompt);
 // Поиск с главной ищет по всей библиотеке и показывает результаты списком.
 // Условие считается по разделу, а не через isHome(): isHome() уже учитывает
 // state.searchAll, и от этого поиск мигал бы между плитками и списком.

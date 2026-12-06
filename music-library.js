@@ -234,10 +234,26 @@ async function scanLibrary(rootDirectory, options = {}) {
   }
 
   const vkOrder = await loadVkOrder(root, extraOrderPaths);
+  // Порядок «как в ВК» привязываем к ключу трека, а не к имени файла: при
+  // скачивании имя могло получиться короче записи ВК («Aquakey - Nausicaä»
+  // против «Aquakey feat. … - Nausicaä»), и по имени такие файлы выпадали
+  // из порядка, хотя трек на месте. Ключ не зависит от имени файла.
+  let vkOrderKeys = null;
   if (vkOrder) {
-    const rank = new Map(vkOrder.map((fileName, index) => [fileName.toLocaleLowerCase(), index]));
+    vkOrderKeys = [];
+    const seen = new Set();
+    for (const fileName of vkOrder) {
+      const parsed = parseFilename(fileName);
+      const key = songKey(parsed.artist, parsed.title);
+      if (!key || key === '\u0000' || seen.has(key)) continue;
+      seen.add(key);
+      vkOrderKeys.push(key);
+    }
+    const rank = new Map(vkOrderKeys.map((key, index) => [key, index]));
     for (const track of tracks) {
-      track.addedOrder = rank.get(track.fileName.toLocaleLowerCase()) ?? null;
+      track.addedOrder = track.key && track.key !== '\u0000'
+        ? (rank.get(track.key) ?? null)
+        : null;
     }
   }
 
@@ -302,6 +318,11 @@ async function scanLibrary(rootDirectory, options = {}) {
       count,
       collection: 'playlist',
       editable: playlist.editable !== false,
+      // Чьи подборки и как они выглядят: без этого все подборки выглядели
+      // одинаково, и человек не отличал свои от чужих.
+      owner: playlist.owner || null,
+      cover: playlist.cover || '',
+      mine: playlist.mine ?? (playlist.editable !== false),
     });
   }
   // «Моя музыка» — отдельный раздел: сначала треки из ВК, потом всё, что не
@@ -312,6 +333,9 @@ async function scanLibrary(rootDirectory, options = {}) {
     count: uniqueTracks.filter((track) => track.inMyMusic !== false).length,
     collection: 'myMusic',
     editable: false,
+    owner: null,
+    cover: '',
+    mine: true,
   });
 
   return {

@@ -76,9 +76,13 @@ app.whenReady().then(async () => {
     const result = await win.webContents.executeJavaScript(`(async () => {
       const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
       const out = {};
-      const nav = [...document.querySelectorAll('#playlist-nav [data-playlist]')];
-      out.sidebarPlaylists = nav.map((n) => n.dataset.playlist);
-      out.sidebarCounts = nav.map((n) => n.querySelector('small').textContent);
+      // Раздел «Плейлисты»: плитки с именем и автором.
+      document.querySelector('.nav-item[data-view="playlists"]').click();
+      await sleep(800);
+      const tiles = [...document.querySelectorAll('#playlists-page-grid [data-open-playlist]')];
+      out.playlistTiles = tiles.map((n) => n.dataset.openPlaylist);
+      out.tileOwners = tiles.map((n) => (n.querySelector('.owner-name') || {}).textContent || '');
+      out.tileHasArt = tiles.map((n) => Boolean(n.querySelector('.playlist-cover img, .playlist-cover.art-placeholder')));
 
       // «Моя музыка» — только треки из ВК, а не вся папка.
       document.querySelector('.nav-item[data-view="myMusic"]').click();
@@ -87,19 +91,25 @@ app.whenReady().then(async () => {
       out.myMusicRows = document.querySelectorAll('#track-list .track-row').length;
 
       // Подборка открывается и показывает свой состав.
-      const target = nav.find((n) => n.dataset.playlist === 'вайб');
-      target.click();
-      await sleep(700);
-      out.vibeTitle = document.querySelector('#hero-title').textContent;
-      out.vibeRows = document.querySelectorAll('#track-list .track-row').length;
-      out.editVisible = !document.querySelector('#playlist-edit').hidden;
+      const open = (name) => {
+        const tile = [...document.querySelectorAll('#playlists-page-grid [data-open-playlist]')]
+          .find((n) => n.dataset.openPlaylist === name);
+        if (tile) tile.click();
+        return Boolean(tile);
+      };
+      if (open('вайб')) {
+        await sleep(700);
+        out.vibeTitle = document.querySelector('#hero-title').textContent;
+        out.vibeRows = document.querySelectorAll('#track-list .track-row').length;
+        out.editVisible = !document.querySelector('#playlist-edit').hidden;
+      }
 
-      const foreign = nav.find((n) => n.dataset.playlist === 'чоткая музыка');
-      foreign.click();
-      await sleep(900);
-      out.foreignRows = document.querySelectorAll('#track-list .track-row').length;
-      out.foreignMeta = document.querySelector('#list-meta').textContent;
-      out.foreignEditHidden = document.querySelector('#playlist-edit').hidden;
+      if (open('чоткая музыка')) {
+        await sleep(900);
+        out.foreignRows = document.querySelectorAll('#track-list .track-row').length;
+        out.foreignMeta = document.querySelector('#list-meta').textContent;
+        out.foreignEditHidden = document.querySelector('#playlist-edit').hidden;
+      }
 
       // Поиск с главной ищет по всей библиотеке, включая треки из подборок.
       document.querySelector('.nav-item[data-view="home"]').click();
@@ -108,6 +118,9 @@ app.whenReady().then(async () => {
       document.querySelector('#search-input').dispatchEvent(new Event('input', { bubbles: true }));
       await sleep(500);
       out.searchTitles = [...document.querySelectorAll('#track-list .track-title')].map((n) => n.textContent).slice(0, 5);
+
+      // Сердечек в строках больше нет: раздел «Любимые» удалён.
+      out.favoriteButtons = document.querySelectorAll('#track-list [data-favorite]').length;
 
       out.errors = (window.__errors || []).length;
       return JSON.stringify(out);

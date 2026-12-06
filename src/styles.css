@@ -30,14 +30,8 @@ button { color: inherit; border: 0; cursor: pointer; }
 .nav-item:hover, .settings-button:hover { background:var(--panel-2); color:var(--text); }
 .nav-item.active { background:#26324d; color:#dbe5ff; }
 .nav-icon { width:18px; text-align:center; font-size:17px; }
-.sidebar-heading { display:flex; justify-content:space-between; align-items:center; margin:31px 10px 10px; color:var(--muted-2); font-size:11px; text-transform:uppercase; letter-spacing:.08em; }
 .icon-button, .round-button { background:transparent; color:var(--muted); font-size:18px; padding:3px 6px; border-radius:7px; }
 .icon-button:hover, .round-button:hover { background:var(--panel-3); color:var(--text); }
-.playlist-nav { overflow:auto; min-height:0; flex:1 1 auto; display:grid; gap:2px; align-content:start; }
-.playlist-item { display:flex; gap:8px; justify-content:space-between; align-items:center; padding:8px 10px; color:var(--muted); border-radius:8px; background:transparent; text-align:left; }
-.playlist-item:hover, .playlist-item.active { color:var(--text); background:var(--panel-2); }
-.playlist-item span:first-child { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.playlist-item small { color:var(--muted-2); }
 .sidebar-footer { margin-top:auto; padding-top:14px; border-top:1px solid var(--line); flex:none; }
 .settings-button { width:100%; padding:8px 10px; font-size:12px; }
 .settings-button.active { background:#26324d; color:#dbe5ff; }
@@ -70,6 +64,7 @@ button { color: inherit; border: 0; cursor: pointer; }
 .shelf-head { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:10px 2px 12px; }
 .shelf-head h2 { margin:0; font-size:20px; letter-spacing:-.02em; }
 .playlist-grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(160px, 1fr)); gap:18px 16px; padding-bottom:10px; }
+.playlist-grid.wide { grid-template-columns:repeat(auto-fill, minmax(170px, 1fr)); gap:22px 18px; padding:16px 2px 24px; }
 .playlist-tile, .artist-tile { display:flex; flex-direction:column; gap:7px; padding:0; background:transparent; text-align:left; min-width:0; }
 .playlist-tile .tile-art { position:relative; display:block; width:100%; aspect-ratio:1; border-radius:12px; overflow:hidden; box-shadow:0 10px 26px rgba(0,0,0,.28); transition:transform .16s ease; }
 .playlist-tile .tile-art .playlist-cover { width:100%; height:100%; border-radius:inherit; display:grid; place-items:center; font-size:34px; color:#dfe7ff; background:linear-gradient(140deg,#324976,#39405f); overflow:hidden; }
@@ -77,6 +72,11 @@ button { color: inherit; border: 0; cursor: pointer; }
 .playlist-tile:hover .tile-art { transform:translateY(-3px); }
 .playlist-tile .tile-name, .artist-tile .tile-name { font-size:13px; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .playlist-tile .tile-count, .artist-tile .tile-count { color:var(--muted); font-size:11px; margin-top:-4px; }
+/* Автор подборки: «Моя» или владелец из ВК, с маленьким аватаром. */
+.tile-owner { display:flex; align-items:center; gap:6px; min-width:0; color:var(--muted); font-size:11px; margin-top:-3px; }
+.tile-owner .owner-photo { width:16px; height:16px; border-radius:50%; flex:none; object-fit:cover; display:grid; place-items:center; font-size:9px; color:#dfe7ff; background:linear-gradient(140deg,#324976,#39405f); }
+.tile-owner .owner-photo-empty { color:#dfe7ff; }
+.tile-owner .owner-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .artist-grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(126px, 1fr)); gap:18px 14px; padding-bottom:14px; }
 .artist-tile { align-items:center; text-align:center; }
 .artist-tile .artist-art { display:grid; place-items:center; width:100%; aspect-ratio:1; max-width:126px; border-radius:50%; overflow:hidden; color:#dfe7ff; font-size:32px; background:linear-gradient(140deg,#324976,#39405f); box-shadow:0 10px 26px rgba(0,0,0,.28); }
@@ -88,7 +88,7 @@ button { color: inherit; border: 0; cursor: pointer; }
 
 /* Полный список музыкантов: строки вместо кружков — тысяча аватаров
    превратила бы раздел в сотни лишних сетевых запросов. */
-.artists-page[hidden] { display:none; }
+.artists-page[hidden], .playlists-page[hidden] { display:none; }
 .artist-list-head { display:flex; align-items:center; justify-content:space-between; gap:16px; padding:12px 2px 14px; border-bottom:1px solid var(--line); }
 .artist-list-head h2 { margin:0; font-size:20px; letter-spacing:-.02em; }
 .artist-list-head h2 span { color:var(--muted); font-size:12px; font-weight:400; margin-left:8px; }
@@ -260,10 +260,8 @@ body.mini.queue-open .queue-list { max-height:220px; opacity:1; overflow:auto; }
 body.mini .queue-heading { padding-bottom:6px; }
 
 /* ---- Обложки плейлистов ------------------------------------------------ */
-.playlist-item { gap:9px; }
 .playlist-cover { width:26px; height:26px; flex:none; border-radius:6px; display:grid; place-items:center; font-size:11px; color:#dfe7ff; background:linear-gradient(140deg,#324976,#39405f); overflow:hidden; }
 .playlist-cover img { width:100%; height:100%; object-fit:cover; display:block; }
-.playlist-item .playlist-name { flex:1; min-width:0; }
 
 body.mini { min-width: 320px; }
 
