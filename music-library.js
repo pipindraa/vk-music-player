@@ -2,7 +2,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { pathToFileURL } = require('node:url');
-const { buildArtistMap, canonicalArtist, cleanTitle, displayKey, songKey } = require('./clean-names');
+const { buildArtistMap, canonicalArtist, cleanTitle, displayKey, partKey, songKey, splitArtists } = require('./clean-names');
 const { readAudioTags } = require('./music-tags');
 
 const AUDIO_EXTENSIONS = new Set(['.mp3', '.m4a', '.wav', '.ogg', '.flac', '.webm', '.aac']);
@@ -42,6 +42,17 @@ const TRACK_NUMBER = /^\d{1,3}\s*[.)]\s+(.+)$/;
 const TRACK_NUMBER_DASH = /^\d{1,3}\s+[-–—]\s+(.+)$/;
 const SEPARATORS = [' - ', ' – ', ' — ', ' − '];
 
+// Хвост « (2)», « (3)» — это не часть названия, а номер копии, который добавил
+// проводник или ВК. Без него «Song (2).mp3» считался отдельным треком.
+const COPY_SUFFIX = / \((\d+)\)$/u;
+
+function copyBaseName(fileName) {
+  const extension = path.extname(fileName);
+  const stem = path.basename(fileName, extension);
+  if (!COPY_SUFFIX.test(stem)) return null;
+  return `${stem.replace(COPY_SUFFIX, '')}${extension}`;
+}
+
 function stripTrackNumber(value) {
   const match = value.match(TRACK_NUMBER) || value.match(TRACK_NUMBER_DASH);
   return match ? match[1] : value;
@@ -68,7 +79,7 @@ function splitArtistTitle(value) {
 
 function parseFilename(fileName) {
   const withoutExtension = path.basename(fileName, path.extname(fileName));
-  const cleaned = stripTrackNumber(withoutExtension);
+  const cleaned = stripTrackNumber(withoutExtension.replace(COPY_SUFFIX, ''));
   const split = splitArtistTitle(cleaned);
   if (!split) {
     return { artist: UNKNOWN_ARTIST, title: normalizeText(cleaned) };
@@ -141,47 +152,174 @@ async function walk(directory, root, tracks, options = {}) {
       collection: 'myMusic',
       size: stat.size,
       mtimeMs: stat.mtimeMs,
+      // Инод и устройство: два имени могут указывать на одни и те же байты
+      // (жёсткая ссылка). Для списка это один трек, а не два.
+      dev: stat.dev,
+      ino: stat.ino,
     });
   }
 }
 
 function dedupeTracks(tracks) {
-  const seen = new Map();
   const out = [];
+  const byKey = new Map();
+  const byFile = new Map();
+  const byTitle = new Map();
   const versions = new Map();
+
+  // Один трек может лежать на диске несколькими именами:
+  //   • точная копия («Song.mp3» и «Song.mp3» в двух папках);
+  //   • жёсткая ссылка (два имени — одни байты);
+  //   • та же запись, скачанная с другим списком фитов («A - Song» и
+  //     «A, B - Song»): звук тот же, размер отличается на байты тега.
+  // Во всех трёх случаях в списке должна быть одна строка, иначе «первые
+  // треки» в «Моей музыке» — это мусорные копии без места в порядке ВК.
+  const merge = (index, track) => {
+    const prev = out[index];
+    if (!prev) {
+      out.push(track);
+      return out.length - 1;
+    }
+    const winner = fileRank(track) < fileRank(prev) ? track : prev;
+    const loser = winner === track ? prev : track;
+    // Поля объединяем на самом объекте-победителе: дальше сканер дописывает
+    // ему `playlists` и `inMyMusic`, и копия потеряла бы эти правки.
+    Object.assign(winner, {
+      // Порядок ВК и принадлежность подборкам не должны теряться из-за того,
+      // что «главным» оказалось другое имя файла.
+      addedOrder: winner.addedOrder ?? loser.addedOrder,
+      inMyMusic: winner.inMyMusic || loser.inMyMusic,
+      inVk: winner.inVk || loser.inVk,
+    });
+    out[index] = winner;
+    return index;
+  };
+
   for (const track of tracks) {
     // Пустой ключ (не распознано ни исполнителя, ни названия) не должен
     // склеивать разные файлы в один трек: тогда идентификатор — путь.
     const key = track.key || displayKey(track.artist, track.title);
     const identity = key === '\u0000' ? `id:${track.id}` : key;
-    const index = seen.get(identity);
-    if (index === undefined) {
-      seen.set(identity, out.length);
-      out.push(track);
+
+    // 1. Тот же ключ и те же байты (или тот же размер).
+    const sameKey = byKey.get(identity);
+    if (sameKey !== undefined && (sameFile(out[sameKey], track) || out[sameKey].size === track.size)) {
+      merge(sameKey, track);
       continue;
     }
-    const prev = out[index];
-    // Одинаковый ключ, но разный размер — это другая версия: ремикс, обрезка
-    // или другой рип. Прятать её за первой нельзя, иначе файл пропадает из
-    // плеера, хотя лежит на диске. Показываем отдельной строкой с пометкой.
-    if (prev.size !== track.size) {
-      const number = (versions.get(identity) || 1) + 1;
-      versions.set(identity, number);
-      out.push({ ...track, title: `${track.title} (версия ${number})` });
+
+    // 2. Те же байты под другим именем: «Aquakey - OUTTA MUD» и
+    //    «Aquakey feat. WHITENER - OUTTA MUD» — один файл.
+    const fileId = fileIdentity(track);
+    const sameFileIndex = fileId === null ? undefined : byFile.get(fileId);
+    if (sameFileIndex !== undefined) {
+      merge(sameFileIndex, track);
       continue;
     }
-    // Байт-в-байт копия (чаще всего после миграции папок): одна строка.
-    // Предпочитаем файл из «Моей музыки» — это постоянное место трека.
-    const prevRank = isMyMusicFile(prev.filePath) ? 0 : 1;
-    const trackRank = isMyMusicFile(track.filePath) ? 0 : 1;
-    if (trackRank < prevRank || (trackRank === prevRank && titleQuality(track.title) > titleQuality(prev.title))) {
-      out[index] = {
-        ...track,
-        addedOrder: track.addedOrder ?? prev.addedOrder,
-      };
+
+    // 3. То же название, тот же исполнитель (один список фитов — часть
+    //    другого) и практически тот же размер: та же запись.
+    const index = sameSongIndex(byTitle, out, track);
+    if (index !== undefined) {
+      merge(index, track);
+      continue;
+    }
+
+    // Одинаковый ключ, но реально разные байты — это другая запись той же
+    // песни: другой рип, другая длина, иногда ускоренная версия. Прятать её
+    // нельзя (файл лежит на диске, человек должен иметь к нему доступ), но и
+    // стоять в порядке ВК она не должна: в ВК это один трек, и вторая строка
+    // сдвигала бы все «первые треки». Показываем её в конце списка.
+    //
+    // Место в порядке ВК достаётся файлу с «правильным» именем, а не тому, что
+    // раньше попался при обходе: иначе «Song (2).mp3» вставал на место трека,
+    // а «Song.mp3» уезжал в конец.
+    if (sameKey !== undefined) {
+      const primary = out[sameKey];
+      const previous = { ...primary };
+      if (fileRank(track) < fileRank(primary)) {
+        Object.assign(track, {
+          addedOrder: primary.addedOrder ?? null,
+          inMyMusic: primary.inMyMusic || track.inMyMusic,
+          inVk: primary.inVk || track.inVk,
+        });
+        out[sameKey] = track;
+        const number = (versions.get(identity) || 1) + 1;
+        versions.set(identity, number);
+        out.push({ ...previous, addedOrder: null, altVersion: number, title: `${previous.title} (версия ${number})` });
+      } else {
+        const number = (versions.get(identity) || 1) + 1;
+        versions.set(identity, number);
+        out.push({ ...track, addedOrder: null, altVersion: number, title: `${track.title} (версия ${number})` });
+      }
+      continue;
+    }
+
+    out.push(track);
+    byKey.set(identity, out.length - 1);
+    if (fileId !== null) byFile.set(fileId, out.length - 1);
+    const titleKey = identityTitle(identity);
+    if (titleKey) {
+      if (!byTitle.has(titleKey)) byTitle.set(titleKey, []);
+      byTitle.get(titleKey).push(out.length - 1);
     }
   }
   return out;
+}
+
+function unionNames(left, right) {
+  const names = [...(left || [])];
+  for (const name of right || []) if (!names.includes(name)) names.push(name);
+  return names;
+}
+
+function sameFile(a, b) {
+  return Boolean(a?.ino && b?.ino) && a.dev === b.dev && a.ino === b.ino;
+}
+
+function fileIdentity(track) {
+  // Инод уникален только внутри тома; файлов без инода (сетевые шары)
+  // не склеиваем по «пустому» значению.
+  return track.ino ? `${track.dev}\u0000${track.ino}` : null;
+}
+
+function identityTitle(identity) {
+  const at = identity.indexOf('\u0000');
+  return at === -1 ? '' : identity.slice(at + 1);
+}
+
+// Почти одно и то же по звуку: разница в байтах — это тег с картинкой или
+// другим списком фитов, а не другая запись. Разные рипы отличаются на проценты,
+// а не на сотню байт.
+const ALIAS_BYTES = 128;
+
+function sameSongIndex(byTitle, out, track) {
+  const titleKey = identityTitle(track.key || displayKey(track.artist, track.title));
+  if (!titleKey) return undefined;
+  const candidates = byTitle.get(titleKey);
+  if (!candidates) return undefined;
+  const artistParts = splitArtists(track.artist).map(partKey).filter((part) => part.length > 1);
+  if (!artistParts.length) return undefined;
+  for (const index of candidates) {
+    const other = out[index];
+    if (!other) continue;
+    const otherParts = splitArtists(other.artist).map(partKey).filter((part) => part.length > 1);
+    if (!otherParts.length) continue;
+    const [small, big] = artistParts.length <= otherParts.length
+      ? [artistParts, otherParts]
+      : [otherParts, artistParts];
+    if (!small.every((part) => big.includes(part))) continue;
+    if (Math.abs((other.size || 0) - (track.size || 0)) > ALIAS_BYTES) continue;
+    return index;
+  }
+  return undefined;
+}
+
+// Какой из двух файлов «главнее». Копии с номером « (2)» — мусорные имена:
+// настоящие почти всегда называются как в ВК, без номера.
+function fileRank(track) {
+  if (isMyMusicFile(track.filePath) !== true) return 3;
+  return copyBaseName(track.fileName) ? 1 : 0;
 }
 
 // Лежит ли файл в «Моей музыке» (или в корне обычной папки) — то есть это

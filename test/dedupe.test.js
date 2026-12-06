@@ -112,6 +112,57 @@ test('служебные папки не участвуют в склейке', 
   }
 });
 
+test('суффикс «(2)» в имени файла отбрасывается перед разбором исполнителя и названия', async () => {
+  const root = await makeLibrary();
+  try {
+    const files = [
+      path.join(root, 'Моя музыка', 'A - One.mp3'),
+      path.join(root, 'Моя музыка', 'A - One (2).mp3'),
+      path.join(root, 'Моя музыка', 'A - One (3).mp3'),
+    ];
+    for (const file of files) await fs.writeFile(file, BODY);
+
+    const report = await dedupeLibrary(root, { dryRun: true });
+    assert.equal(report.groups.length, 1);
+    assert.equal(report.groups[0].replace.length, 2);
+    assert.deepEqual(new Set(report.groups[0].replace), new Set(files.filter((file) => file !== report.groups[0].keep)));
+    assert.equal(report.freedBytes, BODY.length * 2);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('копию «(2)» переносим в «Восстановленные» только тогда, когда она звучит так же', async () => {
+  const root = await makeLibrary();
+  try {
+    const base = path.join(root, 'Моя музыка', 'A - One.mp3');
+    const exact = path.join(root, 'Моя музыка', 'A - One (2).mp3');
+    const other = path.join(root, 'Моя музыка', 'A - One (3).mp3');
+    await fs.writeFile(base, BODY);
+    await fs.writeFile(exact, BODY);
+    // Другая версия того же трека: своё содержимое, свой размер.
+    await fs.writeFile(other, Buffer.alloc(5000, 9));
+
+    const preview = await dedupeLibrary(root, { dryRun: true });
+    assert.deepEqual(preview.copies, [exact]);
+    assert.deepEqual(preview.copiesKept, [other]);
+    assert.equal(preview.copiesBytes, BODY.length);
+    assert.ok(await fs.stat(exact));
+
+    const report = await dedupeLibrary(root);
+    assert.deepEqual(report.copiesMoved.map((item) => item.file), [exact]);
+    assert.equal(report.copiesBytes, BODY.length);
+    // Копия не удалена — она в бэкапе, и файл на прежнем месте освободился.
+    await assert.rejects(fs.stat(exact));
+    const moved = path.join(report.copiesDir, 'Моя музыка', 'A - One (2).mp3');
+    assert.equal((await fs.stat(moved)).size, BODY.length);
+    // Другая версия осталась в библиотеке — её никто не тронул.
+    assert.equal((await fs.stat(other)).size, 5000);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
 test('sha256 считает содержимое, а не имя', async () => {
   const root = await makeLibrary();
   try {

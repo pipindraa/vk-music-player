@@ -99,6 +99,92 @@ function sameFile(a, b) {
   return a.dev === b.dev && a.ino === b.ino;
 }
 
+// Старые копии « (2)», « (3)»: файловые менеджеры и ВК добавляют номер к имени,
+// когда рядом уже лежит файл с таким же именем. Настоящий файл — тот, что без
+// номера; лишнюю копию переносим в «Восстановленные».
+//
+// Но переносим только те, что звучат так же. Проверка на реальной библиотеке
+// показала: из 39 копий «точные дубли» — единицы, а остальные оказались другой
+// записью под тем же названием (другая длина, другой битрейт). Убрать такую
+// копию — значит выкинуть из плеера целую версию трека, поэтому её оставляем.
+const COPIES_DIR = 'Восстановленные';
+
+function copyBaseName(fileName) {
+  const extension = path.extname(fileName);
+  const stem = path.basename(fileName, extension);
+  const match = stem.match(/^(.*) \((\d+)\)$/u);
+  if (!match || !match[1].trim()) return null;
+  return `${match[1]}${extension}`;
+}
+
+function sameContent(a, b, digests) {
+  if (!a || !b) return false;
+  if (a.dev === b.dev && a.ino === b.ino) return true;
+  if (a.size !== b.size) return false;
+  return Boolean(digests.get(a.file) && digests.get(a.file) === digests.get(b.file));
+}
+
+function numberedCopies(files, stats, digests) {
+  const byDirectory = new Map();
+  for (const file of files) {
+    const directory = path.dirname(file);
+    if (!byDirectory.has(directory)) byDirectory.set(directory, new Map());
+    byDirectory.get(directory).set(path.basename(file).toLocaleLowerCase(), file);
+  }
+  const copies = [];
+  const kept = [];
+  for (const file of files) {
+    const baseName = copyBaseName(path.basename(file));
+    if (!baseName) continue;
+    const siblings = byDirectory.get(path.dirname(file));
+    const base = siblings?.get(baseName.toLocaleLowerCase());
+    if (!base) continue;
+    const copyStat = stats.get(file);
+    const baseStat = stats.get(base);
+    if (sameContent(
+      { ...copyStat, file },
+      { ...baseStat, file: base },
+      digests,
+    )) {
+      copies.push({ file, base });
+    } else {
+      kept.push({ file, base, size: copyStat?.size || 0 });
+    }
+  }
+  return { copies, kept };
+}
+
+// Куда переносить. Внутри «Восстановленных» сохраняем исходный путь, чтобы
+// одинаковые имена из разных подпапок не столкнулись.
+function copiesBackupDir(root, now = new Date()) {
+  const stamp = now.toISOString().slice(0, 19).replace(/[:T]/g, '-');
+  return path.join(root, COPIES_DIR, `Копии ${stamp}`);
+}
+
+async function moveCopies(root, copies, report, dryRun) {
+  if (!copies.length) return;
+  const destination = copiesBackupDir(root);
+  report.copiesDir = destination;
+  report.copiesBytes = 0;
+  for (const { file } of copies) {
+    let size = 0;
+    try { size = (await fs.stat(file)).size; } catch { continue; }
+    if (dryRun) {
+      report.copiesBytes += size;
+      continue;
+    }
+    const target = path.join(destination, path.relative(root, file));
+    try {
+      await fs.mkdir(path.dirname(target), { recursive: true });
+      await fs.rename(file, target);
+      report.copiesMoved.push({ file, target });
+      report.copiesBytes += size;
+    } catch (error) {
+      report.failed.push({ file, message: error?.message || String(error) });
+    }
+  }
+}
+
 // Основная операция.
 //
 // dryRun=true ничего не меняет, а только считает: этим пользуется интерфейс,
@@ -126,6 +212,11 @@ async function dedupeLibrary(libraryRoot, { dryRun = false } = {}) {
     skippedVolume: 0,
     skippedChanged: 0,
     sameNameDifferentContent: 0,
+    copies: [],
+    copiesMoved: [],
+    copiesBytes: 0,
+    copiesDir: '',
+    copiesKept: [],
     failed: [],
   };
 
@@ -217,7 +308,13 @@ async function dedupeLibrary(libraryRoot, { dryRun = false } = {}) {
   // склеятся, и решить, что кнопка не работает.
   const byName = new Map();
   for (const [file, stat] of stats) {
-    const key = path.basename(file).toLocaleLowerCase();
+    // Файловые менеджеры и ВК добавляют «(2)», «(3)» к имени каждой новой
+    // копии. Для диагностики это одно базовое имя, даже если номера оказались
+    // в конце или перед расширением.
+    const key = path.basename(file)
+      .replace(/\s*\(\d+\)(?=\.[^.]+$)/u, '')
+      .replace(/\s+/g, ' ')
+      .toLocaleLowerCase();
     const identity = `${stat.size}\u0000${digests.get(file) || ''}`;
     if (!byName.has(key)) byName.set(key, new Set());
     byName.get(key).add(identity);
@@ -225,6 +322,14 @@ async function dedupeLibrary(libraryRoot, { dryRun = false } = {}) {
   for (const identities of byName.values()) {
     if (identities.size > 1) report.sameNameDifferentContent += 1;
   }
+
+  // Копии « (2)»/« (3)» — второй ожидаемый вид «дубликатов». Точные копии
+  // убираем в «Восстановленные» (бэкап, а не удаление). Копии, которые звучат
+  // иначе, не трогаем: это другая версия трека, и человек должен её слышать.
+  const { copies: exactCopies, kept: keptCopies } = numberedCopies([...stats.keys()], stats, digests);
+  report.copies = exactCopies.map(({ file }) => file);
+  report.copiesKept = keptCopies.map(({ file }) => file);
+  await moveCopies(root, exactCopies, report, dryRun);
 
   report.groups = report.groups.filter((entry) => entry.replace.length);
   report.dryRun = dryRun;

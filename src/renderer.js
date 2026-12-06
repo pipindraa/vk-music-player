@@ -1343,17 +1343,37 @@ $('#dedupe-tracks').addEventListener('click', async () => {
       if (note) note.textContent = preview?.message || 'Не получилось посчитать дубликаты.';
       return;
     }
+    // Два разных вида «дубликатов»: точные копии, которые склеиваются жёсткой
+    // ссылкой, и старые файлы « (2)»/« (3)», которые переносятся в
+    // «Восстановленные». Вторые раньше не считались вовсе — интерфейс писал
+    // «дубликатов нет», хотя копий было под сотню.
+    const copies = preview.copies?.length || 0;
+    const copiesBytes = preview.copiesBytes || 0;
+    const keptCopies = preview.copiesKept?.length || 0;
     const free = formatBytes(preview.freedBytes);
-    if (!preview.groups.length) {
-      if (note) note.textContent = 'Дубликатов нет — каждый трек уже хранится одним файлом.';
+    if (!preview.groups.length && !copies) {
+      if (note) {
+        note.textContent = keptCopies
+          ? `Дубликатов нет. Копии «(2)/(3)» есть у ${keptCopies} ${pluralBy(keptCopies, 'трека', 'треков', 'треков')}, но это другие версии (другая длина) — их не убираю.`
+          : 'Дубликатов нет — каждый трек уже хранится одним файлом.';
+      }
       return;
     }
+    const parts = [];
+    if (copies) {
+      parts.push(`${copies} ${pluralBy(copies, 'копия', 'копии', 'копий')} с «(2)», «(3)» в названии`);
+    }
+    if (preview.groups.length) {
+      parts.push(`${preview.groups.length} ${pluralBy(preview.groups.length, 'группа одинаковых файлов', 'группы одинаковых файлов', 'групп одинаковых файлов')}`);
+    }
+    const saved = [copies ? formatBytes(copiesBytes) : '', preview.groups.length ? free : '']
+      .filter(Boolean).join(' + ');
     // Подтверждение встроенным окном: окно плеера маленькое, а системный
     // диалог выглядит чужеродно.
     const ok = await confirmDialog({
       title: 'Убрать дубликаты?',
-      text: `${preview.groups.length} ${pluralBy(preview.groups.length, 'группа одинаковых файлов', 'группы одинаковых файлов', 'групп одинаковых файлов')}. Освободится ${free}.`,
-      hint: 'Файлы не удаляются: на диске останется одна копия, а в каждом плейлисте будет ссылка на неё. Проводник покажет трек на прежнем месте.',
+      text: `Нашлось: ${parts.join(' и ')}. Освободится ${saved}.`,
+      hint: 'Файлы не удаляются: копии «(2)/(3)» переедут в папку «Восстановленные» рядом с музыкой, а одинаковые файлы из разных плейлистов станут одной записью на диске.',
       confirm: 'Убрать',
     });
     if (!ok) { if (note) note.textContent = ''; return; }
@@ -1364,7 +1384,19 @@ $('#dedupe-tracks').addEventListener('click', async () => {
       return;
     }
     await loadLibrary();
-    if (note) note.textContent = `Готово: склеено ${result.linked}, освобождено ${formatBytes(result.freedBytes)}.`;
+    const done = [];
+    if (result.copiesMoved?.length) {
+      done.push(`перенесено ${result.copiesMoved.length} ${pluralBy(result.copiesMoved.length, 'копия', 'копии', 'копий')} (${formatBytes(result.copiesBytes)})`);
+    }
+    if (result.linked) done.push(`склеено ${result.linked} файлов (${formatBytes(result.freedBytes)})`);
+    if (note) {
+      note.textContent = done.length
+        ? `Готово: ${done.join(', ')}.`
+        : 'Не получилось ничего убрать — файлы могли измениться.';
+      if (result.copiesMoved?.length && result.copiesDir) {
+        note.textContent += ` Резервная копия: ${result.copiesDir}`;
+      }
+    }
   } catch (error) {
     if (note) note.textContent = error.message;
   } finally {

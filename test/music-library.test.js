@@ -94,9 +94,33 @@ test('dedupe keeps one row while track stays in its playlists', async () => {
   await fs.rm(root, { recursive: true, force: true });
 });
 
-// Когда все файлы лежат в одной папке, «Моя музыка» не должна показывать
-// треки, которые есть только в подборках: иначе раздел снова становится всей
-// папкой. Порядок ВК (vk-order) — признак «это моя музыка».
+// В ВК один трек — одна строка. На диске под тем же названием иногда лежат две
+// записи (другой рип, ускоренная версия). Вторая строка не должна занимать
+// место трека в порядке ВК: иначе «первые треки» съезжают на мусорные копии.
+test('вторая запись той же песни не занимает место в порядке ВК', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'vk-player-'));
+  await fs.mkdir(path.join(root, 'Моя музыка'), { recursive: true });
+  await fs.writeFile(path.join(root, 'Моя музыка', 'a - one.mp3'), Buffer.alloc(4000, 1));
+  await fs.writeFile(path.join(root, 'Моя музыка', 'a - two.mp3'), Buffer.alloc(4000, 2));
+  // Другой рип того же трека: другое содержимое и размер.
+  await fs.writeFile(path.join(root, 'Моя музыка', 'a - one (2).mp3'), Buffer.alloc(5000, 3));
+  const order = path.join(root, 'order.json');
+  await fs.writeFile(order, JSON.stringify({ order: ['a - one.mp3', 'a - two.mp3'] }), 'utf8');
+
+  const library = await scanLibrary(root, { orderPaths: [order] });
+  assert.equal(library.uniqueTracks.length, 3);
+
+  const first = library.uniqueTracks.find((track) => track.fileName === 'a - one.mp3');
+  const alt = library.uniqueTracks.find((track) => track.fileName === 'a - one (2).mp3');
+  // Порядок ВК у основной записи, у второй — нет: она уезжает в конец.
+  assert.equal(first.addedOrder, 0);
+  assert.equal(alt.addedOrder, null);
+  assert.match(alt.title, /\(версия 2\)$/);
+  // Файл не спрятан: он остаётся в библиотеке и открывается.
+  assert.ok(alt.filePath);
+
+  await fs.rm(root, { recursive: true, force: true });
+});
 test('«Моя музыка» — треки из ВК и всё, что вне подборок', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'vk-player-'));
   await fs.mkdir(path.join(root, 'Моя музыка'), { recursive: true });
