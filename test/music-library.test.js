@@ -93,3 +93,34 @@ test('dedupe keeps one row while track stays in its playlists', async () => {
 
   await fs.rm(root, { recursive: true, force: true });
 });
+
+// Когда все файлы лежат в одной папке, «Моя музыка» не должна показывать
+// треки, которые есть только в подборках: иначе раздел снова становится всей
+// папкой. Порядок ВК (vk-order) — признак «это моя музыка».
+test('«Моя музыка» — треки из ВК и всё, что вне подборок', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'vk-player-'));
+  await fs.mkdir(path.join(root, 'Моя музыка'), { recursive: true });
+  await fs.writeFile(path.join(root, 'Моя музыка', 'vk - track.mp3'), 'audio');
+  await fs.writeFile(path.join(root, 'Моя музыка', 'loose - song.mp3'), 'audio');
+  await fs.writeFile(path.join(root, 'Моя музыка', 'pl - only.mp3'), 'audio');
+  await fs.writeFile(path.join(root, 'Моя музыка', 'vk - also.mp3'), 'audio');
+  // Порядок ВК — отдельный файл, как его пишет синхронизация.
+  const order = path.join(root, 'order.json');
+  await fs.writeFile(order, JSON.stringify({ order: ['vk - track.mp3', 'vk - also.mp3'] }), 'utf8');
+
+  const library = await scanLibrary(root, {
+    orderPaths: [order],
+    playlists: [{
+      name: 'моя подборка',
+      editable: true,
+      trackIds: [keyFor('pl', 'only'), keyFor('vk', 'also')],
+    }],
+  });
+  const myMusic = library.uniqueTracks.filter((track) => track.inMyMusic !== false).map((track) => track.fileName).sort();
+  // Трек из ВК остаётся в «Моей музыке», даже если он ещё и в подборке.
+  assert.deepEqual(myMusic, ['loose - song.mp3', 'vk - also.mp3', 'vk - track.mp3']);
+  // Трек только из подборки в «Мою музыку» не попадает.
+  assert.equal(library.uniqueTracks.find((track) => track.fileName === 'pl - only.mp3').inMyMusic, false);
+
+  await fs.rm(root, { recursive: true, force: true });
+});

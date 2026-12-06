@@ -241,6 +241,35 @@ async function scanLibrary(rootDirectory, options = {}) {
     }
   }
 
+  // Деление «Моя музыка / плейлисты» после того, как все файлы лежат в одной
+  // папке. Физически папка одна, поэтому принадлежность берётся не из пути:
+  //   • «Моя музыка» — треки из «Моей музыки» ВК (порядок vk-order) плюс всё,
+  //     что не входит ни в одну подборку (иначе такие файлы пропали бы из UI);
+  //   • подборка — состав из базы, как и раньше.
+  // Ключи считаем из имён файлов порядка ВК: имя могло измениться при
+  // скачивании, а ключ трека — нет.
+  const vkKeySet = new Set();
+  if (vkOrder) {
+    for (const fileName of vkOrder) {
+      const parsed = parseFilename(fileName);
+      const key = songKey(parsed.artist, parsed.title);
+      if (key && key !== '\u0000') vkKeySet.add(key);
+    }
+  }
+  const membership = membershipFrom(options.playlists);
+  const inPlaylist = (track) => Boolean(track.key && track.key !== '\u0000' && membership.has(track.key));
+  for (const track of tracks) {
+    track.inVk = Boolean(track.key && track.key !== '\u0000' && vkKeySet.has(track.key));
+  }
+  // Если ни один файл не совпал с порядком ВК (чужая папка, старый дамп), то
+  // делить нечего: «Моя музыка» — это вся библиотека, как раньше.
+  const hasVk = tracks.some((track) => track.inVk);
+  for (const track of tracks) {
+    // Трек, который есть в ВК, остаётся в «Моей музыке», даже если он ещё и в
+    // подборке: в ВК подборка не убирает трек из «Моей музыки».
+    track.inMyMusic = !hasVk || track.inVk || !inPlaylist(track);
+  }
+
   const uniqueTracks = dedupeTracks(tracks);
   const orderedUniqueTracks = [...uniqueTracks].sort((a, b) => {
     const ao = a.addedOrder ?? Number.MAX_SAFE_INTEGER;
@@ -249,7 +278,6 @@ async function scanLibrary(rootDirectory, options = {}) {
     return `${a.artist} ${a.title}`.localeCompare(`${b.artist} ${b.title}`, 'ru');
   });
   // Состав подборок приходит из базы (playlists.json), а не из папок.
-  const membership = membershipFrom(options.playlists);
   const keyCounts = new Map();
   for (const track of uniqueTracks) {
     // Пустой ключ подборке не принадлежит: у такого трека нет стабильного имени.
@@ -276,11 +304,12 @@ async function scanLibrary(rootDirectory, options = {}) {
       editable: playlist.editable !== false,
     });
   }
-  // «Моя музыка» — отдельный раздел, а не подборка: файлов у неё столько же,
-  // сколько уникальных треков в библиотеке.
+  // «Моя музыка» — отдельный раздел: сначала треки из ВК, потом всё, что не
+  // входит ни в одну подборку. Треки, которые лежат только в подборках, здесь
+  // не показываются — иначе раздел снова стал бы всей папкой.
   playlists.unshift({
     name: MY_MUSIC_DIR,
-    count: uniqueTracks.length,
+    count: uniqueTracks.filter((track) => track.inMyMusic !== false).length,
     collection: 'myMusic',
     editable: false,
   });

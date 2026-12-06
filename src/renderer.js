@@ -152,6 +152,7 @@ function visibleTracks() {
   else if (state.artist) source = uniqueTracks().filter((track) => track.artist === state.artist);
   else if (state.view === 'recent') source = state.recent.map((ref) => findByRef(ref)).filter(Boolean);
   else if (state.view === 'favorites') source = uniqueTracks().filter((track) => state.favorites.has(trackRef(track)));
+  else if (state.view === 'myMusic') source = uniqueTracks().filter((track) => track.inMyMusic !== false);
   else if (state.view === 'home') source = uniqueTracks();
   else source = uniqueTracks();
   const query = state.search.trim().toLocaleLowerCase();
