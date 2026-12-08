@@ -297,7 +297,69 @@ class VkSync {
     const list = uniqueBy(collected, (playlist) => `${playlist.owner_id}_${playlist.id}`);
     // Владельцы едут вместе со списком: основной код берёт их по id.
     list.people = people;
+    await this.fillMissingOwners(token, list);
     return list;
+  }
+
+  // Догрузить авторов, которых ВК не прислал в extended-ответе.
+  //
+  // У чужой подборки автор — сообщество, и его owner_id содержит приставку
+  // 2 000 000 000 (например 2000440382). В extended-списке такого автора нет,
+  // а groups.getById по полному id отдаёт запись с ПУСТЫМ именем: ВК ждёт
+  // «клубный» id без приставки (440382). Без этой догрузки чужая подборка
+  // подписана безликим «Автор подборки», хотя имя у сообщества есть.
+  //
+  // Имя автора — украшение, а не данные: любую ошибку здесь глотаем, чтобы
+  // синхронизация музыки не падала из-за подписи.
+  async fillMissingOwners(token, list) {
+    const people = list.people || new Map();
+    const wanted = new Set();
+    for (const playlist of list) {
+      const authorId = Number(playlist.original?.owner_id ?? playlist.owner_id);
+      if (!Number.isFinite(authorId) || people.has(authorId)) continue;
+      wanted.add(authorId);
+    }
+    if (!wanted.size) return;
+
+    const GROUP_PREFIX = 2_000_000_000;
+    const groupIds = [];
+    const userIds = [];
+    for (const id of wanted) {
+      if (id >= GROUP_PREFIX) groupIds.push(id - GROUP_PREFIX);
+      else if (id < 0) groupIds.push(-id);
+      else userIds.push(id);
+    }
+    const rememberGroup = (group) => {
+      if (!group?.id) return;
+      const id = Number(group.id);
+      // Одно сообщество под тремя видами id: extended, «клубный» и с приставкой.
+      const value = { ...group, isGroup: true };
+      people.set(id, value);
+      people.set(-id, value);
+      if (id < GROUP_PREFIX) people.set(GROUP_PREFIX + id, value);
+    };
+
+    try {
+      if (groupIds.length) {
+        const response = await callApi('groups.getById', {
+          group_ids: groupIds.join(','), fields: 'photo_200',
+        }, token, this.apiBase);
+        const groups = Array.isArray(response?.groups) ? response.groups
+          : Array.isArray(response) ? response : [];
+        for (const group of groups) rememberGroup(group);
+      }
+      if (userIds.length) {
+        const response = await callApi('users.get', {
+          user_ids: userIds.join(','), fields: 'photo_200',
+        }, token, this.apiBase);
+        for (const person of Array.isArray(response) ? response : []) {
+          if (person?.id) people.set(Number(person.id), person);
+        }
+      }
+    } catch {
+      // Не смогли — подборка останется с «Автор подборки». Это не повод
+      // прерывать синхронизацию.
+    }
   }
 
   // Треки одной подборки. access_key нужен для чужого плейлиста; для своего

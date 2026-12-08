@@ -399,6 +399,60 @@ test('пагинация дочитывает список, если ВК отд
   }
 });
 
+test('автор-сообщество догружается по «клубному» id', async () => {
+  const { root, library, userData } = await makeWorkspace([]);
+  try {
+    const sync = new VkSync({ libraryRoot: library, userDataDir: userData });
+    const AUTHOR = 2000440382;
+    // extended-список: author нет в groups, только сама подборка.
+    sync.listAudio = async () => [];
+    const originalFetch = global.fetch;
+    const calls = [];
+    global.fetch = async (url) => {
+      const href = String(url);
+      calls.push(href);
+      if (href.includes('audio.getPlaylists')) {
+        return {
+          ok: true,
+          text: async () => JSON.stringify({
+            response: {
+              count: 1,
+              items: [{
+                id: 53, owner_id: 433141315, title: 'чоткая музыка', count: 0,
+                original: { owner_id: AUTHOR, access_key: 'key' },
+                photo: {},
+              }],
+              profiles: [], groups: [],
+            },
+          }),
+        };
+      }
+      if (href.includes('groups.getById')) {
+        // ВК отдаёт имя только для «клубного» id без приставки.
+        assert.match(href, /group_ids=440382\b/);
+        return {
+          ok: true,
+          text: async () => JSON.stringify({
+            response: { groups: [{ id: 440382, name: 'Встреча выпуска!', photo_200: 'http://p' }], profiles: [] },
+          }),
+        };
+      }
+      throw new Error(`неожиданный запрос: ${href}`);
+    };
+    try {
+      const list = await sync.listPlaylists('token', 433141315);
+      assert.equal(list.length, 1);
+      const author = list.people.get(AUTHOR);
+      assert.equal(author?.name, 'Встреча выпуска!');
+      assert.equal(author?.photo_200, 'http://p');
+    } finally {
+      global.fetch = originalFetch;
+    }
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
 test('блокировка аккаунта разбирается из ответа ВК, а не как истёкший токен', async () => {
   const originalFetch = global.fetch;
   global.fetch = async () => ({
