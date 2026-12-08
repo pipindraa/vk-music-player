@@ -165,7 +165,13 @@ function dedupeTracks(tracks) {
   const byKey = new Map();
   const byFile = new Map();
   const byTitle = new Map();
-  const versions = new Map();
+
+  // Строка, которую поглотила другая: остаётся на месте (индексы уже разошлись
+  // по картам), но в итоговый список не попадает.
+  const visible = (index) => {
+    const row = index === undefined ? undefined : out[index];
+    return row && !row.hidden ? row : undefined;
+  };
 
   // Один трек может лежать на диске несколькими именами:
   //   • точная копия («Song.mp3» и «Song.mp3» в двух папках);
@@ -182,38 +188,60 @@ function dedupeTracks(tracks) {
     }
     const winner = fileRank(track) < fileRank(prev) ? track : prev;
     const loser = winner === track ? prev : track;
+    // Пометка «другая версия» переживает склейку. Если строка — версия, места
+    // в порядке ВК у неё нет: `??` подставлял номер основной строки, и версия
+    // вставала рядом с оригиналом (так «Meet Mr. NICEGUY (версия 2)» оказалась
+    // третьей в списке).
+    const altVersion = winner.altVersion ?? loser.altVersion;
+    const altBase = winner.altBase ?? loser.altBase;
     // Поля объединяем на самом объекте-победителе: дальше сканер дописывает
     // ему `playlists` и `inMyMusic`, и копия потеряла бы эти правки.
     Object.assign(winner, {
       // Порядок ВК и принадлежность подборкам не должны теряться из-за того,
       // что «главным» оказалось другое имя файла.
-      addedOrder: winner.addedOrder ?? loser.addedOrder,
+      addedOrder: altVersion ? null : (winner.addedOrder ?? loser.addedOrder),
       inMyMusic: winner.inMyMusic || loser.inMyMusic,
       inVk: winner.inVk || loser.inVk,
+      altVersion,
+      altBase,
     });
     out[index] = winner;
     return index;
   };
 
-  for (const track of tracks) {
+  // Строка «другая версия»: файл остаётся доступным, но в порядке ВК не стоит.
+  // Номер версии проставим в конце — по порядку, без дыр.
+  const pushVersion = (extra) => {
+    out.push({ ...extra, addedOrder: null, altVersion: 1, altBase: extra.title });
+    return out.length - 1;
+  };
+
+  // Обходим сначала «настоящие» имена, потом копии « (2)»: иначе копия,
+  // встреченная раньше по алфавиту, занимала место трека, а файл без номера
+  // приезжал позже, склеивался с её строкой и сам превращался в «версию».
+  // Сортировка устойчивая, поэтому файлы одного ранга идут как раньше.
+  const ordered = [...tracks].sort((a, b) => fileRank(a) - fileRank(b));
+
+  for (const track of ordered) {
     // Пустой ключ (не распознано ни исполнителя, ни названия) не должен
     // склеивать разные файлы в один трек: тогда идентификатор — путь.
     const key = track.key || displayKey(track.artist, track.title);
     const identity = key === '\u0000' ? `id:${track.id}` : key;
 
-    // 1. Тот же ключ и те же байты (или тот же размер).
-    const sameKey = byKey.get(identity);
-    if (sameKey !== undefined && (sameFile(out[sameKey], track) || out[sameKey].size === track.size)) {
-      merge(sameKey, track);
-      continue;
-    }
-
-    // 2. Те же байты под другим именем: «Aquakey - OUTTA MUD» и
-    //    «Aquakey feat. WHITENER - OUTTA MUD» — один файл.
+    // 1. Те же байты под любым именем: точная копия или жёсткая ссылка. Это
+    //    всегда одна строка, даже если до этого файл уже был «версией».
     const fileId = fileIdentity(track);
     const sameFileIndex = fileId === null ? undefined : byFile.get(fileId);
     if (sameFileIndex !== undefined) {
       merge(sameFileIndex, track);
+      continue;
+    }
+
+    // 2. Тот же ключ и тот же размер — та же запись под другим именем.
+    const sameKey = byKey.get(identity);
+    const primary = visible(sameKey);
+    if (sameKey !== undefined && primary && primary.size === track.size) {
+      merge(sameKey, track);
       continue;
     }
 
@@ -234,15 +262,11 @@ function dedupeTracks(tracks) {
     // Место в порядке ВК достаётся файлу с «правильным» именем, а не тому, что
     // раньше попался при обходе: иначе «Song (2).mp3» вставал на место трека,
     // а «Song.mp3» уезжал в конец.
-    const pushVersion = (extra) => {
-      const number = (versions.get(identity) || 1) + 1;
-      versions.set(identity, number);
-      out.push({ ...extra, addedOrder: null, altVersion: number, title: `${extra.title} (версия ${number})` });
-      return out.length - 1;
-    };
-    if (sameKey !== undefined) {
-      const primary = out[sameKey];
+    if (sameKey !== undefined && primary) {
       if (fileRank(track) < fileRank(primary)) {
+        // Новый файл главнее: он встаёт на место трека, а прежний становится
+        // версией. Старую строку не выбрасываем — на её индексы уже смотрят
+        // byFile/byTitle, поэтому просто прячем и добавляем новую.
         const previous = { ...primary };
         Object.assign(track, {
           addedOrder: primary.addedOrder ?? null,
@@ -250,14 +274,12 @@ function dedupeTracks(tracks) {
           inVk: primary.inVk || track.inVk,
         });
         out[sameKey] = track;
-        // Прежний файл стал версией — его инод тоже надо запомнить, иначе его
-        // жёсткая ссылка придёт позже и создаст ещё одну строку.
-        const index = pushVersion(previous);
-        const previousFile = fileIdentity(previous);
-        if (previousFile !== null) byFile.set(previousFile, index);
+        primary.hidden = true;
+        if (fileId !== null) byFile.set(fileId, sameKey);
+        pushVersion(previous);
       } else {
-        const index = pushVersion(track);
-        if (fileId !== null) byFile.set(fileId, index);
+        const versionIndex = pushVersion(track);
+        if (fileId !== null) byFile.set(fileId, versionIndex);
       }
       continue;
     }
@@ -271,7 +293,22 @@ function dedupeTracks(tracks) {
       byTitle.get(titleKey).push(out.length - 1);
     }
   }
-  return out;
+  // Номера версий — в порядке появления, без дыр: «(версия 2)», «(версия 3)».
+  const versionNumbers = new Map();
+  const result = [];
+  for (const track of out) {
+    if (track.hidden) continue;
+    if (track.altBase !== undefined) {
+      const base = track.altVersion === 1 ? track.altBase : track.title;
+      const number = (versionNumbers.get(base) || 1) + 1;
+      versionNumbers.set(base, number);
+      track.altVersion = number;
+      track.title = `${track.altBase} (версия ${number})`;
+      delete track.altBase;
+    }
+    result.push(track);
+  }
+  return result;
 }
 
 function unionNames(left, right) {
@@ -309,7 +346,7 @@ function sameSongIndex(byTitle, out, track) {
   if (!artistParts.length) return undefined;
   for (const index of candidates) {
     const other = out[index];
-    if (!other) continue;
+    if (!other || other.hidden) continue;
     const otherParts = splitArtists(other.artist).map(partKey).filter((part) => part.length > 1);
     if (!otherParts.length) continue;
     const [small, big] = artistParts.length <= otherParts.length

@@ -486,3 +486,350 @@ test('разные треки с одинаковым именем файла н
     await fs.rm(root, { recursive: true, force: true });
   }
 });
+
+// --- Подмена файла: в имени трека лежала другая запись ----------------------
+
+// Минимальный CBR-файл нужной длительности: probeDuration читает настоящие
+// кадры MPEG, поэтому для проверки длительности нужен настоящий mp3-заголовок.
+const FRAME_SECONDS = 1152 / 44100;
+const FRAME_BYTES = 417; // 128 кбит/с, 44.1 кГц, без padding
+
+function mp3OfSeconds(seconds) {
+  const frames = Math.max(1, Math.round(seconds / FRAME_SECONDS));
+  const frame = Buffer.alloc(FRAME_BYTES);
+  frame[0] = 0xff; frame[1] = 0xfb; frame[2] = 0x90; frame[3] = 0x00;
+  const parts = [];
+  for (let i = 0; i < frames; i += 1) parts.push(frame);
+  return Buffer.concat(parts);
+}
+
+async function writeMp3(directory, name, seconds) {
+  await fs.writeFile(path.join(directory, name), mp3OfSeconds(seconds));
+}
+
+test('файл с чужим звуком под именем ВК меняется местами с копией', async () => {
+  const { root, library, userData } = await makeWorkspace([]);
+  try {
+    const dir = path.join(library, 'Моя музыка');
+    // Под каноническим именем лежит другая запись (134 с), правильная — в копии.
+    await writeMp3(dir, 'shadowraze - mode alohadance.mp3', 134);
+    await writeMp3(dir, 'shadowraze - mode alohadance (2).mp3', 90);
+    const sync = makeSync(library, userData, [
+      { owner_id: 1, id: 382, artist: 'shadowraze', title: 'mode alohadance', duration: 90, date: 10 },
+    ]);
+
+    const summary = await sync.run('token');
+    assert.equal(summary.downloaded, 0, 'обе записи уже на диске — качать нечего');
+    assert.equal(summary.swapped, 1);
+
+    // Настоящий трек встал на своё имя, старая запись — в копию с номером.
+    const canonical = await sync.probeDuration(path.join(dir, 'shadowraze - mode alohadance.mp3'));
+    const copy = await sync.probeDuration(path.join(dir, 'shadowraze - mode alohadance (2).mp3'));
+    assert.ok(Math.abs(canonical - 90) < 2, `ожидали 90 с, получили ${canonical}`);
+    assert.ok(copy > 130, `старая запись должна остаться, получили ${copy}`);
+    assert.deepEqual((await fs.readdir(dir)).sort(), [
+      'shadowraze - mode alohadance (2).mp3',
+      'shadowraze - mode alohadance.mp3',
+    ]);
+
+    // Память синка указывает на правильный файл.
+    const state = await sync.loadState();
+    assert.equal(state.files['1_382'], 'shadowraze - mode alohadance.mp3');
+
+    // Второй прогон ничего не переставляет и не качает.
+    const again = await sync.run('token');
+    assert.equal(again.swapped, 0);
+    assert.equal(again.downloaded, 0);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('без подходящей копии трек перекачивается, старый файл уходит в «Восстановленные»', async () => {
+  const { root, library, userData } = await makeWorkspace([]);
+  try {
+    const dir = path.join(library, 'Моя музыка');
+    await writeMp3(dir, 'A - Song.mp3', 200);
+    const sync = makeSync(library, userData, [
+      { owner_id: 1, id: 7, artist: 'A', title: 'Song', duration: 120, date: 10, url: 'http://x' },
+    ]);
+    sync.download = async (url, target) => {
+      const bytes = mp3OfSeconds(120);
+      await fs.writeFile(target, bytes);
+      return bytes.length;
+    };
+
+    const summary = await sync.run('token');
+    assert.equal(summary.downloaded, 1);
+    assert.equal(summary.parkedStale, 1);
+
+    // Под именем трека — правильная запись, а не перезапись старой.
+    const actual = await sync.probeDuration(path.join(dir, 'A - Song.mp3'));
+    assert.ok(Math.abs(actual - 120) < 2, `ожидали 120 с, получили ${actual}`);
+
+    // Старая запись не удалена: она в «Восстановленные».
+    const restored = path.join(library, 'Восстановленные');
+    const batches = await fs.readdir(restored);
+    assert.equal(batches.length, 1);
+    const parked = await fs.readdir(path.join(restored, batches[0]));
+    assert.deepEqual(parked, ['A - Song.mp3']);
+    const parkedDuration = await sync.probeDuration(path.join(restored, batches[0], 'A - Song.mp3'));
+    assert.ok(parkedDuration > 190, `старый файл должен сохраниться, получили ${parkedDuration}`);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('план тоже не считает чужой файл найденным треком', async () => {
+  const { root, library, userData } = await makeWorkspace([]);
+  try {
+    const dir = path.join(library, 'Моя музыка');
+    await writeMp3(dir, 'A - Song.mp3', 200);
+    await writeMp3(dir, 'A - Song (2).mp3', 120);
+    const sync = makeSync(library, userData, [
+      { owner_id: 1, id: 7, artist: 'A', title: 'Song', duration: 120, date: 10 },
+    ]);
+    const plan = await sync.plan('token');
+    assert.equal(plan.missing.length, 0);
+    assert.equal(plan.present.length, 1);
+    assert.equal(plan.present[0].file, 'A - Song (2).mp3');
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+// --- Авторы подборок --------------------------------------------------------
+
+test('автор подборки берётся из original, а не из владельца-пользователя', async () => {
+  const { root, library, userData } = await makeWorkspace([]);
+  try {
+    const sync = new VkSync({ libraryRoot: library, userDataDir: userData });
+    sync.apiBase = 'http://stub';
+    const originalFetch = global.fetch;
+    global.fetch = async () => ({
+      ok: true,
+      text: async () => JSON.stringify({
+        response: {
+          count: 3,
+          items: [
+            // Своя подборка: автора ВК отдельно не присылает.
+            { id: 57, owner_id: 433141315, title: 'eternal prime', count: 1, permissions: { edit: true } },
+            // Сохранённая чужая: owner_id — пользователь, автор — в original.
+            {
+              id: 49, owner_id: 433141315, title: 'asd', count: 1,
+              original: { playlist_id: 118, owner_id: 437147603, access_key: 'k' },
+              followed: { playlist_id: 49, owner_id: 433141315 },
+              permissions: { edit: false },
+            },
+            // Автор — сообщество без имени: подпись не должна остаться пустой.
+            {
+              id: 53, owner_id: 433141315, title: 'чоткая музыка', count: 1,
+              original: { playlist_id: 3, owner_id: 2000440382, access_key: 'k' },
+              permissions: { edit: false },
+            },
+          ],
+          profiles: [
+            { id: 433141315, first_name: 'Кирилл', last_name: 'Чижевский', photo_200: 'https://p/me.jpg' },
+            { id: 437147603, first_name: 'Timur', last_name: 'Leonov', photo_200: 'https://p/timur.jpg' },
+          ],
+          groups: [],
+        },
+      }),
+    });
+    let list;
+    try {
+      list = await sync.listPlaylists('token', 433141315);
+    } finally {
+      global.fetch = originalFetch;
+    }
+    assert.equal(list.length, 3);
+    assert.equal(list.people.get(437147603).first_name, 'Timur');
+    assert.equal(list.people.get(433141315).last_name, 'Чижевский');
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('подборка получает имя автора, а не «Моя»/«Из ВК»', async () => {
+  const { root, library, userData } = await makeWorkspace([]);
+  try {
+    const sync = makeSync(library, userData, []);
+    sync.listPlaylists = async () => {
+      const list = [
+        { id: 57, owner_id: 1, title: 'вайб', count: 0, permissions: { edit: true } },
+        {
+          id: 49, owner_id: 1, title: 'asd', count: 0,
+          original: { playlist_id: 118, owner_id: 42, access_key: 'k' },
+          permissions: { edit: false },
+        },
+        {
+          id: 53, owner_id: 1, title: 'чоткая музыка', count: 0,
+          original: { playlist_id: 3, owner_id: 77, access_key: 'k' },
+          permissions: { edit: false },
+        },
+      ];
+      list.people = new Map([
+        [1, { id: 1, first_name: 'Кирилл', last_name: 'Чижевский', photo_200: 'https://p/me.jpg' }],
+        [42, { id: 42, first_name: 'Timur', last_name: 'Leonov', photo_200: 'https://p/t.jpg' }],
+      ]);
+      return list;
+    };
+    sync.listPlaylistAudio = async () => [];
+
+    const summary = await sync.run('token', { ownerId: 1 });
+    const byName = new Map(summary.playlists.map((item) => [item.folder, item]));
+
+    assert.deepEqual(byName.get('вайб').owner, {
+      id: 1, name: 'Кирилл Чижевский', photo: 'https://p/me.jpg',
+    });
+    assert.equal(byName.get('вайб').mine, true);
+
+    assert.deepEqual(byName.get('asd').owner, {
+      id: 42, name: 'Timur Leonov', photo: 'https://p/t.jpg',
+    });
+    assert.equal(byName.get('asd').mine, false, 'чужая подборка не «моя»');
+
+    // Сообщество без имени: подпись понятная, а не пустая строка.
+    assert.equal(byName.get('чоткая музыка').owner.name, 'Автор подборки');
+    assert.equal(byName.get('чоткая музыка').owner.id, 77);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+// --- Две версии одной песни не отбирают имя друг у друга ---------------------
+
+test('две разные версии песни делят имя без перестановок', async () => {
+  const { root, library, userData } = await makeWorkspace([]);
+  try {
+    const dir = path.join(library, 'Моя музыка');
+    // Под именем трека уже лежит версия на 135 с — она и есть хозяин имени.
+    await writeMp3(dir, 'Flawed Mangoes - Dramamine.mp3', 135);
+    await writeMp3(dir, 'Flawed Mangoes - Dramamine (2).mp3', 206);
+    const first = makeSync(library, userData, [
+      // Две РАЗНЫЕ записи ВК с одинаковыми исполнителем и названием.
+      { owner_id: 1, id: 10, artist: 'Flawed Mangoes', title: 'Dramamine', duration: 135, date: 20 },
+      { owner_id: 1, id: 11, artist: 'Flawed Mangoes', title: 'Dramamine', duration: 206, date: 10 },
+    ]);
+
+    const summary = await first.run('token');
+    assert.equal(summary.swapped, 0, 'версии не должны меняться местами');
+    assert.equal(summary.parkedStale, 0, 'ни один файл не должен уезжать в «Восстановленные»');
+
+    // Оба файла на месте и с прежними длинами.
+    const a = await first.probeDuration(path.join(dir, 'Flawed Mangoes - Dramamine.mp3'));
+    const b = await first.probeDuration(path.join(dir, 'Flawed Mangoes - Dramamine (2).mp3'));
+    assert.ok(Math.abs(a - 135) < 2, `первый файл должен остаться 135 с, получили ${a}`);
+    assert.ok(Math.abs(b - 206) < 2, `второй файл должен остаться 206 с, получили ${b}`);
+
+    // И следующий прогон тоже ничего не трогает.
+    const again = await first.run('token');
+    assert.equal(again.swapped, 0);
+    assert.equal(again.downloaded, 0);
+    assert.equal(again.parkedStale, 0);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('подборки: версия чужой подборки не отбирает имя у «Моей музыки»', async () => {
+  const { root, library, userData } = await makeWorkspace([]);
+  try {
+    const dir = path.join(library, 'Моя музыка');
+    await writeMp3(dir, 'Vague003 - drowning (sped up).mp3', 98);
+    await writeMp3(dir, 'Vague003 - drowning (sped up) (2).mp3', 66);
+    const sync = makeSync(library, userData, [
+      { owner_id: 1, id: 5, artist: 'Vague003', title: 'drowning (sped up)', duration: 98, date: 20 },
+    ]);
+    sync.listPlaylists = async () => {
+      const list = [{ id: 77, owner_id: 1, title: 'asd', count: 1, permissions: { edit: false } }];
+      list.people = new Map([[1, { id: 1, first_name: 'Кирилл', last_name: 'Чижевский' }]]);
+      return list;
+    };
+    // В подборке лежит ДРУГАЯ версия той же песни (66 с).
+    sync.listPlaylistAudio = async () => ([
+      { owner_id: 2, id: 66, artist: 'Vague003', title: 'drowning (sped up)', duration: 66, date: 10 },
+    ]);
+
+    const summary = await sync.run('token', { ownerId: 1 });
+    assert.equal(summary.swapped, 0, 'имя «Моей музыки» не должно переезжать в подборку');
+    assert.equal(summary.parkedStale, 0);
+
+    const main = await sync.probeDuration(path.join(dir, 'Vague003 - drowning (sped up).mp3'));
+    assert.ok(Math.abs(main - 98) < 2, `главный файл должен остаться 98 с, получили ${main}`);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+// --- Удалённое человеком не возвращается ------------------------------------
+
+test('удалённую песню синхронизация не скачивает заново', async () => {
+  const { root, library, userData } = await makeWorkspace([]);
+  try {
+    const dir = path.join(library, 'Моя музыка');
+    const { rememberDeletion } = require('../deletions');
+    const { songKey } = require('../clean-names');
+    // Человек удалил трек, который всё ещё лежит в ВК.
+    await rememberDeletion(userData, { key: songKey('A', 'One'), file: 'A - One.mp3' });
+    const sync = makeSync(library, userData, [
+      { owner_id: 1, id: 300, artist: 'A', title: 'One', duration: 90, date: 30, url: 'http://x' },
+      { owner_id: 1, id: 301, artist: 'B', title: 'Two', duration: 90, date: 20, url: 'http://y' },
+    ]);
+    let downloads = 0;
+    sync.download = async (url, target) => {
+      downloads += 1;
+      await fs.writeFile(target, 'bytes');
+      return 5;
+    };
+
+    const summary = await sync.run('token');
+    // Скачался только второй трек, удалённый пропущен.
+    assert.equal(downloads, 1);
+    assert.equal(summary.deleted, 1);
+    assert.deepEqual(await fs.readdir(dir), ['B - Two.mp3']);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('план не считает удалённую песню пропавшей', async () => {
+  const { root, library, userData } = await makeWorkspace([]);
+  try {
+    const { rememberDeletion } = require('../deletions');
+    const { songKey } = require('../clean-names');
+    await rememberDeletion(userData, { key: songKey('A', 'One'), file: 'A - One.mp3' });
+    const sync = makeSync(library, userData, [
+      { owner_id: 1, id: 300, artist: 'A', title: 'One', duration: 90, date: 30, url: 'http://x' },
+      { owner_id: 1, id: 301, artist: 'B', title: 'Two', duration: 90, date: 20, url: 'http://y' },
+    ]);
+
+    const plan = await sync.plan('token');
+    assert.deepEqual(plan.missing.map((item) => item.key), ['1_301']);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('вернувшийся файл снимает запрет на скачивание', async () => {
+  const { root, library, userData } = await makeWorkspace([]);
+  try {
+    const dir = path.join(library, 'Моя музыка');
+    const { rememberDeletion } = require('../deletions');
+    const { songKey } = require('../clean-names');
+    await rememberDeletion(userData, { key: songKey('A', 'One'), file: 'A - One.mp3' });
+    // Человек вернул файл из «Восстановленных»: песня снова нормальная.
+    await fs.writeFile(path.join(dir, 'A - One.mp3'), 'returned');
+    const sync = makeSync(library, userData, [
+      { owner_id: 1, id: 300, artist: 'A', title: 'One', duration: 90, date: 30, url: 'http://x' },
+    ]);
+
+    const summary = await sync.run('token');
+    assert.equal(summary.deleted, 0);
+    assert.equal(summary.missing, 0);
+    assert.equal(summary.downloaded, 0);
+    assert.deepEqual(await fs.readdir(dir), ['A - One.mp3']);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});

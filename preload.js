@@ -7,6 +7,7 @@ contextBridge.exposeInMainWorld('musicAPI', {
   scanLibrary: (libraryPath) => ipcRenderer.invoke('library:scan', libraryPath),
   chooseFolder: () => ipcRenderer.invoke('library:choose'),
   openInExplorer: (filePath) => ipcRenderer.invoke('library:open-folder', filePath),
+  deleteTrack: (filePath, key) => ipcRenderer.invoke('library:delete-track', { filePath, key }),
   getCover: (artist, title) => ipcRenderer.invoke('covers:get', artist, title),
   getPlaylistCover: (name) => ipcRenderer.invoke('covers:playlist', name),
   setCover: (artist, title) => ipcRenderer.invoke('covers:set', artist, title),

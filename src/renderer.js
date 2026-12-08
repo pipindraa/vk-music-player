@@ -277,14 +277,17 @@ function playlistCoverMarkup(name) {
 }
 
 // Кто автор подборки: у своих — человек, у чужих — владелец из ВК.
-// Без подписи всё выглядело одинаково, и было не понять, чьи это подборки.
+// Подпись всегда — имя, а не «Моя»/«Из ВК»: без имени не понять, чья подборка,
+// а «Моя» рядом с чужой ничего не объясняет.
 function playlistOwnerLabel(playlist) {
-  if (playlist?.mine || playlist?.editable) {
-    return { label: 'Моя', photo: '' };
-  }
   const owner = playlist?.owner;
-  if (owner?.name) return { label: owner.name, photo: owner.photo || '' };
-  return { label: 'Из ВК', photo: '' };
+  const name = String(owner?.name || '').trim();
+  const photo = String(owner?.photo || '').trim();
+  if (name) return { label: name, photo };
+  // Владельца ВК не прислал (старая база или удалённый автор) — честная подметка
+  // вместо пустой строки.
+  if (playlist?.mine || playlist?.editable) return { label: 'Вы', photo: '' };
+  return { label: 'Автор подборки', photo: '' };
 }
 
 function playlistOwnerMarkup(playlist) {
@@ -590,7 +593,11 @@ function appendTracksChunk() {
       <button class="row-play" data-play="${track.id}" title="Слушать">${state.current?.id === track.id && !audio.paused ? '❚❚' : '▶'}</button>
       <div class="track-main">${artMarkup(track)}<div class="track-text"><span class="track-title">${escapeHtml(track.title)}</span><span class="track-artist">${escapeHtml(track.artist)}</span></div></div>
       <span class="track-playlist">${escapeHtml((track.playlists || []).join(', '))}</span>
-      <div class="track-actions"><button data-add-track="${track.id}" title="Добавить в плейлист">＋</button></div>
+      <div class="track-actions">
+        <button data-reveal-track="${track.id}" title="Показать файл в проводнике">📂</button>
+        <button data-delete-track="${track.id}" title="Удалить трек (файл уедет в «Восстановленные»)">🗑</button>
+        <button data-add-track="${track.id}" title="Добавить в плейлист">＋</button>
+      </div>
     </div>`).join('');
   list.insertAdjacentHTML('beforeend', html);
   state.renderedCount = from + slice.length;
@@ -619,6 +626,12 @@ function bindTrackListEvents() {
     }
     const add = event.target.closest('[data-add-track]');
     if (add) { openPlaylistMenu({ trackIds: [add.dataset.addTrack], anchor: add }); return; }
+    // «Показать в проводнике» и «Удалить» стоят до общего клика по строке:
+    // иначе нажатие на них запускало бы проигрывание.
+    const reveal = event.target.closest('[data-reveal-track]');
+    if (reveal) { revealTrack(reveal.dataset.revealTrack); return; }
+    const remove = event.target.closest('[data-delete-track]');
+    if (remove) { deleteTrack(remove.dataset.deleteTrack); return; }
     // Вся строка включает трек: попасть в маленькую кнопку ▶ неудобно, а
     // промах по строке раньше ничего не делал. Кнопки выше перехватывают клик
     // первыми, поэтому «＋» и карандаш обложки работают как раньше.
@@ -664,6 +677,67 @@ function syncNavState() {
 }
 
 function findTrack(id) { return state.library?.tracks.find((track) => track.id === id) || state.library?.uniqueTracks.find((track) => track.id === id); }
+
+// ---- Файл трека: показать в проводнике и удалить ---------------------------
+
+// Открыть папку с выделенным файлом. Если файла уже нет (удалён, переименован),
+// открываем хотя бы его папку — иначе кнопка молчит и выглядит сломанной.
+async function revealTrack(id) {
+  const track = findTrack(id);
+  if (!track?.filePath) return;
+  const result = await window.musicAPI.openInExplorer(track.filePath).catch((error) => ({ state: 'error', message: error.message }));
+  if (result?.state === 'error') {
+    await confirmDialog({ title: 'Не получилось открыть', text: result.message || 'Проводник не открылся.', cancel: 'Закрыть', confirm: 'Ок' });
+  }
+}
+
+// Удалить трек: файл не стирается, а переезжает в «Восстановленные/Удалённые».
+// Спрашиваем подтверждение — это единственное действие, которое убирает трек
+// из библиотеки, и случайное нажатие не должно его выполнять.
+async function deleteTrack(id) {
+  const track = findTrack(id);
+  if (!track?.filePath) return;
+  const ok = await confirmDialog({
+    title: 'Удалить трек?',
+    text: `${track.artist} — ${track.title}`,
+    hint: 'Файл не стирается: он переедет в папку «Восстановленные» рядом с музыкой, и его можно будет вернуть. Синхронизация с ВК больше не будет скачивать этот трек заново.',
+    confirm: 'Удалить',
+  });
+  if (!ok) return;
+  // Играющий файл Windows не отдаст до остановки. Ставим на паузу заранее,
+  // иначе перемещение упадёт на «файл занят».
+  const playing = state.current && (state.current.id === track.id || state.current.filePath === track.filePath);
+  if (playing) { audio.pause(); audio.removeAttribute('src'); audio.load(); }
+  const result = await window.musicAPI.deleteTrack(track.filePath, track.key || trackRef(track))
+    .catch((error) => ({ state: 'error', message: error.message }));
+  if (result?.state !== 'ok') {
+    await confirmDialog({
+      title: 'Не получилось удалить',
+      text: result?.message || 'Файл не переехал в «Восстановленные».',
+      cancel: 'Закрыть',
+      confirm: 'Ок',
+    });
+    if (playing) startTrack(track);
+    return;
+  }
+  // Убираем трек из очереди и «недавнего»: удалённого там быть не должно.
+  state.queue = state.queue.filter((item) => item.id !== track.id);
+  state.recent = state.recent.filter((ref) => ref !== trackRef(track));
+  localStorage.setItem('recentTracks', JSON.stringify(state.recent));
+  if (playing) {
+    state.current = null;
+    $('#current-title').textContent = 'Ничего не играет';
+    $('#current-artist').textContent = '';
+    setCurrentArt(track, null);
+    $('#toggle-play').textContent = '▶';
+  }
+  await loadLibrary({ keepCount: true });
+  const note = $('#dedupe-note');
+  if (note) {
+    note.hidden = false;
+    note.textContent = `«${track.title}» убрано из библиотеки. Файл можно вернуть из «Восстановленных».`;
+  }
+}
 
 // Ссылка на трек для «истории». Идентификатор файла зависит от
 // пути, а ключ — от исполнителя и названия, поэтому после переноса файлов в
@@ -1794,6 +1868,9 @@ function vkSummaryStatus(s = {}) {
   const parts = [];
   if (s.downloaded) parts.push(`скачано ${s.downloaded}`);
   if (s.covers) parts.push(`обложек ${s.covers}`);
+  // Файлы, где под именем трека лежала другая запись: их починили без
+  // перекачки — настоящая запись встала на своё имя.
+  if (s.swapped) parts.push(`исправлено файлов ${s.swapped}`);
   if (s.removed) parts.push(`удалено ${s.removed}`);
   if (s.failed?.length) parts.push(`ошибок ${s.failed.length}`);
   // Сверка с диском: показываем только то, что ВК отдаёт со ссылкой, но чего
@@ -1813,6 +1890,7 @@ function vkSummaryStatus(s = {}) {
       downloaded: s.downloaded,
       covers: s.covers,
       removed: s.removed,
+      swapped: s.swapped || 0,
       // Только реальные пропажи: записи без ссылки ВК отдать не может.
       missing: missingFiles.length || null,
     },

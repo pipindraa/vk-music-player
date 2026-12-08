@@ -12,6 +12,9 @@ const { CoverCache } = require('./covers');
 const { LoudnessStore } = require('./loudness-store');
 const { PlaylistStore, PlaylistError } = require('./playlists');
 const { dedupeLibrary } = require('./dedupe');
+const { removeTrackFile } = require('./track-actions');
+const { rememberDeletion } = require('./deletions');
+const { migratePlaylistFolders } = require('./library-migration');
 
 // Путь по умолчанию пуст: библиотека появляется, только когда человек сам
 // выбрал папку. Раньше здесь стоял путь компьютера автора — на чужой машине
@@ -253,6 +256,11 @@ async function runVkSync(options = {}) {
   }
   if (!token) return { state: 'no-token' };
   const sync = createSync(settings.libraryPath);
+  // Старые папки подборок убираем и здесь: синхронизация ищет файлы только в
+  // «Моей музыке». Иначе после обновления она скачала бы всю библиотеку заново,
+  // хотя файлы лежат рядом — в «Плейлистах».
+  await migrateOldFolders(settings.libraryPath);
+  sync.sizeIndex = null;
   // Подборки запрашиваются по owner_id: без него ВК отдаст только «Мою музыку».
   const ownerId = resolved.userId || null;
   syncJob = (async () => {
@@ -283,6 +291,10 @@ async function runVkSync(options = {}) {
           downloaded: summary.downloaded,
           covers: summary.covers,
           removed: summary.removed,
+          // Файлы, где имя трека держала другая запись: настоящая встала на
+          // своё имя, старая осталась версией/в «Восстановленных».
+          swapped: summary.swapped || 0,
+          parkedStale: summary.parkedStale || 0,
           failed: summary.failed.length,
           noUrl: summary.noUrl || 0,
           // Записи ВК, которых после синхронизации нет на диске. Пустой список —
@@ -423,10 +435,29 @@ function emptyLibrary(root, playlists = []) {
 
 // Скан библиотеки с запасным путём: папки может ещё не быть. Ловим только
 // «нет каталога», остальные ошибки (права, битый диск) должны быть видны.
+//
+// Перед сканом убираем старые папки подборок: версия до 0.9 складывала копии
+// в «Плейлисты/<название>», а синхронизация ищет файлы только в «Моей музыке».
+// Без переноса она считала всю библиотеку отсутствующей и качала её заново.
+async function migrateOldFolders(libraryPath) {
+  if (!libraryPath) return null;
+  try {
+    const report = await migratePlaylistFolders(libraryPath);
+    if (report.moved.length || report.copies.length) {
+      console.log(`[library] старые папки подборок: перенесено ${report.moved.length}, копий в «Восстановленные» ${report.copies.length}`);
+    }
+    return report;
+  } catch (error) {
+    console.error('[library] не удалось убрать старые папки подборок:', error?.message || error);
+    return null;
+  }
+}
+
 async function scanLibrarySafe(libraryPath, playlists) {
   // Пустой путь — папка ещё не выбрана. path.resolve('') дал бы рабочий каталог
   // процесса, и плеер показал бы файлы из папки установки.
   if (!libraryPath) return emptyLibrary('', playlists);
+  await migrateOldFolders(libraryPath);
   try {
     return await scanLibrary(libraryPath, {
       // Порядок из синхронизации главнее дампа: он снят с живого ВК.
@@ -558,7 +589,9 @@ ipcMain.handle('library:choose', async () => {
 });
 
 ipcMain.handle('library:open-folder', async (_event, filePath) => {
-  await shell.showItemInFolder(filePath);
+  if (!filePath) return { state: 'error', message: 'Не выбран файл.' };
+  shell.showItemInFolder(filePath);
+  return { state: 'ok' };
 });
 
 ipcMain.handle('covers:get', async (_event, artist, title) => {
@@ -767,6 +800,30 @@ ipcMain.handle('library:dedupe', async (_event, options = {}) => {
 });
 
 ipcMain.handle('app:version', () => app.getVersion());
+
+// ---- Удаление трека --------------------------------------------------------
+//
+// Файл не стирается: он уезжает в «Восстановленные/Удалённые <дата>», а ключ
+// песни запоминается, чтобы ночная синхронизация не скачала её заново.
+// Удалить можно только то, что реально лежит в библиотеке.
+ipcMain.handle('library:delete-track', async (_event, { filePath, key } = {}) => {
+  const settings = await readSettings();
+  const libraryPath = settings.libraryPath || DEFAULT_LIBRARY;
+  if (!libraryPath) return { state: 'no-folder', message: 'Сначала выберите папку с музыкой.' };
+  if (!filePath) return { state: 'error', code: 'no-path', message: 'Не выбран файл.' };
+  try {
+    const result = await removeTrackFile(libraryPath, filePath);
+    if (result.state !== 'ok') return result;
+    // Запоминаем запрет только после того, как файл реально переехал.
+    if (key) await rememberDeletion(app.getPath('userData'), { key, file: filePath });
+    libraryScanCache = { at: 0, path: '', library: null };
+    // Размеры на диске изменились: следующий прогон синка должен увидеть это.
+    if (vkSync) vkSync.sizeIndex = null;
+    return { state: 'ok', file: result.file, backup: result.backup, backupDir: result.backupDir };
+  } catch (error) {
+    return { state: 'error', code: 'io', message: error?.message || String(error) };
+  }
+});
 
 // ---- Плейлисты -------------------------------------------------------------
 

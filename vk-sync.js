@@ -9,6 +9,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { audioFilesIn, relink, sha256 } = require('./dedupe');
 const { stripJunk, partKey, cleanTitle, songKey } = require('./clean-names');
+const { loadDeletions, activeKeys } = require('./deletions');
 
 const API_VERSION = '5.199';
 const API_URL = 'https://api.vk.com/method/';
@@ -158,6 +159,10 @@ function splitFileName(fileName) {
 }
 
 class VkSync {
+  // Какое audio-id владеет главным именем файла в текущем прогоне. Нужно,
+  // чтобы две разные версии одной песни не отбирали имя друг у друга.
+  #nameOwners = null;
+
   constructor({ libraryRoot, userDataDir, coverCache, onEvent, apiBase } = {}) {
     this.libraryRoot = libraryRoot;
     this.userDataDir = userDataDir;
@@ -187,6 +192,11 @@ class VkSync {
       this.state = {
         // audio-id -> имя файла, который мы уже положили на диск.
         files: raw.files && typeof raw.files === 'object' ? raw.files : {},
+        // audio-id -> настоящая длительность файла. ВК присылает её неточно
+        // (у «Kerosene» 168 с против 192 с в самом файле), поэтому сверять
+        // надо с тем, что реально скачано, иначе синк каждый раз считает
+        // хороший файл чужим и качает его заново.
+        durations: raw.durations && typeof raw.durations === 'object' ? raw.durations : {},
         // audio-id, которые скачал именно плеер: только их можно удалять.
         managed: Array.isArray(raw.managed) ? raw.managed : [],
         order: Array.isArray(raw.order) ? raw.order : [],
@@ -203,7 +213,7 @@ class VkSync {
       };
     } catch {
       this.state = {
-        files: {}, managed: [], order: [], playlists: {},
+        files: {}, durations: {}, managed: [], order: [], playlists: {},
         pending: { files: '', playlists: {} }, lastSyncAt: null, lastError: null,
       };
     }
@@ -260,11 +270,23 @@ class VkSync {
   async listPlaylists(token, ownerId) {
     if (!ownerId) return [];
     const collected = [];
+    // extended=1 просит ВК прислать владельцев подборок одним ответом. Без него
+    // у записи есть только owner_id, а имя автора приходится угадывать — из-за
+    // этого все подборки выглядели как «Моя» или «Из ВК».
+    const people = new Map();
     let offset = 0;
     for (let page = 0; page < 20; page += 1) {
       const response = await callApi('audio.getPlaylists', {
-        owner_id: ownerId, count: PAGE_SIZE, offset,
+        owner_id: ownerId, count: PAGE_SIZE, offset, extended: 1, fields: 'photo_200',
       }, token, this.apiBase);
+      for (const person of Array.isArray(response?.profiles) ? response.profiles : []) {
+        people.set(Number(person.id), person);
+      }
+      for (const group of Array.isArray(response?.groups) ? response.groups : []) {
+        // У сообществ owner_id в API отрицательный, а в extended — обычный id.
+        people.set(-Number(group.id), { ...group, isGroup: true });
+        people.set(Number(group.id), { ...group, isGroup: true });
+      }
       const items = Array.isArray(response?.items) ? response.items : [];
       if (!items.length) break;
       collected.push(...items);
@@ -272,7 +294,10 @@ class VkSync {
       if (typeof response?.count === 'number' && offset >= response.count) break;
       if (items.length < PAGE_SIZE) break;
     }
-    return uniqueBy(collected, (playlist) => `${playlist.owner_id}_${playlist.id}`);
+    const list = uniqueBy(collected, (playlist) => `${playlist.owner_id}_${playlist.id}`);
+    // Владельцы едут вместе со списком: основной код берёт их по id.
+    list.people = people;
+    return list;
   }
 
   // Треки одной подборки. access_key нужен для чужого плейлиста; для своего
@@ -441,6 +466,7 @@ class VkSync {
     const directory = options.directory || this.targetDir;
     const remembered = options.remembered || state.files;
     const managed = options.managed || state.managed;
+    const durations = options.durations || state.durations || {};
     const records = sortByDate(await this.listAudio(token));
     const files = await this.listDirectoryIn(directory);
 
@@ -454,6 +480,74 @@ class VkSync {
 
     const present = [];
     const missing = [];
+    // Удалённые человеком песни: они не «пропали», их просто не надо качать.
+    const deletions = await loadDeletions(this.userDataDir).catch(() => ({ keys: {} }));
+    const onDisk = new Set();
+    for (const name of files) {
+      const parsed = splitFileName(name);
+      const key = keyOf(parsed.artist, parsed.title);
+      if (key) onDisk.add(key);
+    }
+    const deletedKeys = activeKeys(deletions, onDisk);
+    // Та же сверка, что и в #syncFolder: имя файла ещё не доказывает, что в нём
+    // лежит нужная запись. Если под именем ВК другая песня, а верная — в копии
+    // « (2)», план должен считать трек найденным (под копией).
+    const durationCache = new Map();
+    const durationOf = async (name) => {
+      const lower = name.toLocaleLowerCase();
+      if (!durationCache.has(lower)) {
+        let seconds = 0;
+        try {
+          seconds = Number(await this.probeDuration(path.join(directory, name))) || 0;
+        } catch { seconds = 0; }
+        durationCache.set(lower, seconds);
+      }
+      return durationCache.get(lower);
+    };
+    const sameSong = (audio, fileDuration) => {
+      if (!fileDuration) return false;
+      // Проверенная длина файла точнее, чем duration из ВК.
+      const known = Number(durations[audioId(audio)]);
+      const reference = known > 0 ? known : Number(audio.duration) || 0;
+      if (!reference) return false;
+      return Math.abs(reference - fileDuration) <= Math.max(2, reference * 0.02);
+    };
+    const matching = async (audio, names) => {
+      const known = Number(durations[audioId(audio)]);
+      let named = null;
+      for (const name of names) {
+        const actual = name && byName.get(name.toLocaleLowerCase());
+        if (!actual) continue;
+        // Проверенной длины ещё нет — доверяем имени (иначе первый прогон
+        // после обновления перекачал бы полбиблиотеки из-за неточной duration).
+        if (!known) return actual;
+        if (!(await durationOf(actual))) return actual;
+        if (sameSong(audio, await durationOf(actual))) return actual;
+        named ||= actual;
+      }
+      // Ни одно имя не совпало: возможно, трек лежит в копии « (2)».
+      if (named && known) {
+        const twin = await findTwin(audio);
+        if (twin) return twin;
+      }
+      // Копии нет, а длина не сошлась: при большой разнице это другая запись.
+      const reference = Number(audio.duration) || 0;
+      if (named && known && reference > 0
+        && Math.abs(reference - (await durationOf(named))) > Math.max(20, reference * 0.2)) {
+        return null;
+      }
+      return named;
+    };
+    const findTwin = async (audio) => {
+      const stem = safeFileName(audio.artist || '', audio.title || '').replace(/\.mp3$/i, '');
+      for (const [lower, name] of byName) {
+        const base = lower.replace(/\.mp3$/i, '');
+        const match = base.match(/^(.*) \(\d+\)$/);
+        if (!match || match[1] !== stem.toLocaleLowerCase()) continue;
+        if (sameSong(audio, await durationOf(name))) return name;
+      }
+      return null;
+    };
     // Одна песня = один файл, даже если ВК отдаёт её несколькими записями.
     const seenUnits = new Set();
     for (const audio of records) {
@@ -465,13 +559,28 @@ class VkSync {
       seenUnits.add(unit);
       const expected = safeFileName(artist, title);
       const saved = remembered[key];
-      const found = [
+      // Песню удалил человек: она не пропала и качать её заново не надо.
+      if (deletedKeys.has(keyOf(artist, title))) continue;
+      const found = await matching(audio, [
         saved,
         expected,
         byKey.get(trackKey(artist, title)),
-      ].find((name) => name && byName.has(name.toLocaleLowerCase()));
+      ]);
       if (found) {
-        present.push({ key, artist, title, file: byName.get(found.toLocaleLowerCase()), audio });
+        // Копия « (2)» с верной длиной важнее: под главным именем может
+        // лежать другая запись (другая версия песни или чужой рип).
+        const twin = await findTwin(audio);
+        const fileDuration = await durationOf(found);
+        const reference = Number(audio.duration) || 0;
+        const mismatch = reference > 0 && fileDuration > 0
+          && Math.abs(reference - fileDuration) > Math.max(20, reference * 0.2);
+        const file = twin && mismatch ? twin : found;
+        present.push({ key, artist, title, file, audio });
+        continue;
+      }
+      const twin = await findTwin(audio);
+      if (twin) {
+        present.push({ key, artist, title, file: twin, audio });
         continue;
       }
       missing.push({ key, artist, title, expected, audio });
@@ -628,6 +737,9 @@ class VkSync {
 
   run(token, options = {}) {
     if (this.running) return this.running;
+    // Хозяева имён пересчитываются на каждый прогон: библиотека могла
+    // измениться, и запоминать их между запусками нельзя.
+    this.#nameOwners = null;
     this.running = this.#run(token, options).finally(() => { this.running = null; });
     return this.running;
   }
@@ -638,12 +750,14 @@ class VkSync {
   //
   // shared=true означает, что папка общая с библиотекой: удалять из неё файлы
   // по составу подборки нельзя, иначе трек пропал бы из «Моей музыки».
-  async #syncFolder({ records, directory, remembered, managed, pending = null, downloadFiles, coverLimit, label, summary, shared = false, existingMeta = null }) {
+  async #syncFolder({ records, directory, remembered, managed, durations = {}, pending = null, downloadFiles, coverLimit, label, summary, shared = false, existingMeta = null, deletedKeys = null }) {
     const local = {
       records: sortByDate(records),
       present: [],
       missing: [],
       removed: [],
+      // Имена, под которыми лежала другая запись, а настоящая — в копии « (2)».
+      swaps: [],
     };
     const byName = new Map((await this.listDirectoryIn(directory)).map((name) => [name.toLocaleLowerCase(), name]));
     const byKey = new Map();
@@ -683,45 +797,160 @@ class VkSync {
       return durationCache.get(lower);
     };
     const sameSong = (audio, fileDuration) => {
-      if (!audio.duration || !fileDuration) return false;
-      const diff = Math.abs(audio.duration - fileDuration);
-      // Два процента — это точность самого ВК: секунда на трёхминутном треке.
-      return diff <= Math.max(2, audio.duration * 0.02);
+      if (!fileDuration) return false;
+      // Если у этой записи уже есть проверенная длительность файла (её измерили
+      // после скачивания), сравниваем с ней, а не с duration из ВК: ВК врёт на
+      // секунды и десятки секунд, и из-за этого каждый синк перекачивал
+      // нормальные файлы.
+      const known = Number(durations[audioId(audio)]);
+      const reference = known > 0 ? known : Number(audio.duration) || 0;
+      if (!reference) return false;
+      const diff = Math.abs(reference - fileDuration);
+      return diff <= Math.max(2, reference * 0.02);
     };
+    // Есть ли у записи проверенная длина (её измерили после скачивания).
+    const hasKnownDuration = (audio) => Number(durations[audioId(audio)]) > 0;
     // Файл, который уже есть в папке под видом « (2)»/« (3)»: тот же
     // исполнитель и название, та же длительность. Такой файл переиспользуем,
     // а не качаем ещё одну копию.
-    const findNumberedTwin = async (audio) => {
+    const numberedTwins = async (audio) => {
       const stem = safeFileName(audio.artist || '', audio.title || '').replace(/\.mp3$/i, '');
-      // Точные имена уже проверил byKey; ищем только вариации с номером.
+      const found = [];
+      // Номер копии стоит до расширения: «Song (2).mp3», а не «Song.mp3 (2)».
       for (const [lower, name] of byName) {
-        const match = lower.match(/^(.*) \(\d+\)$/);
+        const base = lower.replace(/\.mp3$/i, '');
+        const match = base.match(/^(.*) \(\d+\)$/);
         if (!match || match[1] !== stem.toLocaleLowerCase()) continue;
+        found.push(name);
+      }
+      return found;
+    };
+    const findNumberedTwin = async (audio) => {
+      for (const name of await numberedTwins(audio)) {
         if (sameSong(audio, await durationOf(name))) return name;
       }
       return null;
     };
+    // Имя «Исполнитель - Название.mp3» могло достаться другой записи: старый
+    // файл с тем же именем остался от прошлого прогона, а настоящий трек лёг
+    // рядом как «… (2)». Без сверки длительности плеер потом играет «(2)» под
+    // чужим именем — именно так вместо shadowraze звучала другая песня.
+    // Возвращаем: файл с верной длиной (если он есть) и файл под именем ВК
+    // (если он занят другой записью).
+    const pickMatchingFile = async (audio, names) => {
+      let named = null;
+      for (const name of names) {
+        if (!name) continue;
+        const actual = byName.get(name.toLocaleLowerCase());
+        if (!actual) continue;
+        const fileDuration = await durationOf(actual);
+        if (!fileDuration) return { file: actual, stale: null };
+        if (sameSong(audio, fileDuration)) return { file: actual, stale: null };
+        if (!named) named = actual;
+      }
+      return { file: null, stale: named };
+    };
+    // Удалённые человеком песни: файл уже в «Восстановленных», и скачивать их
+    // заново нельзя. Дубли внутри ВК этим же ключом тоже не трогаем — иначе
+    // удалённая песня вернулась бы под другим audio-id.
+    if (deletedKeys && deletedKeys.size) {
+      local.deleted = [];
+      local.records = local.records.filter((audio) => {
+        if (!deletedKeys.has(keyOf(audio.artist || '', audio.title || ''))) return true;
+        local.deleted.push({ key: audioId(audio), artist: audio.artist || '', title: audio.title || '' });
+        return false;
+      });
+      summary.deleted = (summary.deleted || 0) + local.deleted.length;
+    }
     const unique = local.records.filter((audio) => !aliasOf.has(audioId(audio)));
+    // У главного имени «Исполнитель - Название.mp3» должен быть ровно один
+    // хозяин на весь прогон. Причина: это имя могут носить РАЗНЫЕ записи ВК
+    // (разные версии песни — Dramamine 135 с и 206 с, Moonlight 135 и 147) и
+    // лежать в разных подборках. Если каждая подборка тянет имя себе, файлы
+    // меняются местами и уезжают в «Восстановленные» каждую ночь.
+    //
+    // Хозяин — запись, чья длина совпадает с файлом, уже лежащим под именем:
+    // тогда после первого прогона выбор закрепляется. Если не совпала ничья,
+    // хозяином становится запись с наименьшим id (повторяемо, неслучайно).
+    // Первая подборка в списке при этом не важнее последней.
+    const nameOwners = (this.#nameOwners ||= new Map());
+    const byExpected = new Map();
+    for (const audio of unique) {
+      const name = safeFileName(audio.artist || '', audio.title || '').toLocaleLowerCase();
+      if (!byExpected.has(name)) byExpected.set(name, []);
+      byExpected.get(name).push(audio);
+    }
+    for (const [name, candidates] of byExpected) {
+      if (nameOwners.has(name)) continue;
+      const current = byName.get(name);
+      const currentDuration = current ? await durationOf(current) : 0;
+      const owner = (currentDuration > 0
+        ? candidates.find((audio) => sameSong(audio, currentDuration))
+        : null)
+        || candidates.reduce((best, audio) => (
+          String(audioId(audio)) < String(audioId(best)) ? audio : best
+        ));
+      nameOwners.set(name, audioId(owner));
+    }
     for (const audio of unique) {
       const key = audioId(audio);
       const artist = audio.artist || '';
       const title = audio.title || '';
       const expected = safeFileName(artist, title);
+      const expectedKey = expected.toLocaleLowerCase();
       const saved = remembered[key];
-      const found = [saved, expected, byKey.get(trackKey(artist, title))]
-        .find((name) => name && byName.has(name.toLocaleLowerCase()));
-      if (found) {
-        local.present.push({ key, artist, title, file: byName.get(found.toLocaleLowerCase()), audio });
-        continue;
-      }
+      const claimedByAnother = nameOwners.get(expectedKey) !== key;
+      // Проверяем не только «файл с таким именем существует», но и «в нём
+      // лежит именно эта запись». Раньше имя побеждало длительность, и подмена
+      // файла оставалась незамеченной.
+      const names = [saved, expected, byKey.get(trackKey(artist, title))]
+        .filter((name) => name && byName.has(name.toLocaleLowerCase()))
+        .map((name) => byName.get(name.toLocaleLowerCase()));
+      const match = await pickMatchingFile(audio, names);
+      // Копия « (2)» с верной длиной. Она — доказательство: только тогда
+      // можно трогать файлы. ВК врёт про длительность на секунды и десятки
+      // секунд, поэтому «не совпало» само по себе ничего не доказывает.
       const twin = await findNumberedTwin(audio);
-      if (twin) {
-        // Файл уже лежит (под старым именем с номером): считаем найденным и
-        // запоминаем под этим именем, чтобы больше никогда не докачивать.
-        local.present.push({ key, artist, title, file: twin, audio });
+      // Настоящая длина файла, который сейчас лежит под главным именем.
+      const fileUnderName = match.stale ? await durationOf(match.stale) : 0;
+      if (match.file) {
+        local.present.push({ key, artist, title, file: match.file, audio });
+        if (!hasKnownDuration(audio)) {
+          const measured = await durationOf(match.file);
+          if (measured > 0) durations[key] = measured;
+        }
         continue;
       }
-      local.missing.push({ key, artist, title, expected, audio });
+      if (twin && !claimedByAnother) {
+        // Копия совпадает с длиной ВК, а файл под именем — нет. Значит имя
+        // держит чужая запись, а настоящая лежит в копии: меняем местами.
+        local.swaps.push({ key, audio, stale: match.stale, twin });
+        local.present.push({ key, artist, title, file: twin, audio });
+        const measured = await durationOf(twin);
+        if (measured > 0) durations[key] = measured;
+        continue;
+      }
+      if (match.stale) {
+        // Копии нет, длина под именем с ВК не сошлась. Если у записи уже есть
+        // проверенная длина и она другая — это правда другая версия песни
+        // (например, 147 с против 135 с). Такое имя не отбираем: у него есть
+        // хозяин, а эта версия просто живёт под своим именем файла.
+        const reference = Number(audio.duration) || 0;
+        const huge = reference > 0 && Math.abs(reference - fileUnderName) > Math.max(20, reference * 0.2);
+        if (claimedByAnother || (hasKnownDuration(audio) && !sameSong(audio, fileUnderName))) {
+          // Своей записи на диске нет — но чужой файл не трогаем.
+          local.missing.push({ key, artist, title, expected, audio, stale: null });
+          continue;
+        }
+        if (huge) {
+          local.missing.push({ key, artist, title, expected, audio, stale: match.stale });
+          continue;
+        }
+        local.present.push({ key, artist, title, file: match.stale, audio });
+        if (fileUnderName > 0) durations[key] = fileUnderName;
+        continue;
+      }
+      local.missing.push({ key, artist, title, expected, audio, stale: null });
     }
     // Все записи, включая дубли: иначе запись-дубль попадёт в «удалённые» и
     // синхронизация снесёт файл, которым пользуется её же близнец.
@@ -757,6 +986,45 @@ class VkSync {
     summary.present += local.present.length;
     summary.missing += local.missing.length;
 
+    // Нужное имя занято другой записью, а настоящая лежит в копии « (2)».
+    // Меняем имена местами — иначе плеер будет играть чужой трек под именем ВК.
+    // Если же имя свободно, просто переносим копию на каноническое имя.
+    // Ни один файл не теряется: занятое имя получает старая запись.
+    const placedFile = new Map();
+    if (downloadFiles && local.swaps.length) {
+      for (const swap of local.swaps) {
+        const expected = safeFileName(swap.audio.artist || '', swap.audio.title || '');
+        const expectedTaken = byName.has(expected.toLocaleLowerCase());
+        const twinPath = path.join(directory, swap.twin);
+        const expectedPath = path.join(directory, expected);
+        try {
+          if (expectedTaken && swap.twin.toLocaleLowerCase() !== expected.toLocaleLowerCase()) {
+            const temp = path.join(directory, `.swap-${process.pid}-${swap.key}.mp3`);
+            await fs.rename(twinPath, temp);
+            await fs.rename(expectedPath, twinPath);
+            await fs.rename(temp, expectedPath);
+          } else if (!expectedTaken) {
+            await fs.rename(twinPath, expectedPath);
+          }
+          placedFile.set(swap.key, expected);
+          summary.swapped = (summary.swapped || 0) + 1;
+          this.emit({ type: 'swap', artist: swap.audio.artist || '', title: swap.audio.title || '', playlist: label || null });
+        } catch (error) {
+          summary.failed.push({
+            artist: swap.audio.artist || '',
+            title: swap.audio.title || '',
+            reason: `Не удалось поменять файлы местами: ${error?.message || error}`,
+            playlist: label || null,
+          });
+        }
+      }
+      // Имя трека на диске изменилось — память синка должна знать новое.
+      for (const item of local.present) {
+        const renamed = placedFile.get(item.key);
+        if (renamed) item.file = renamed;
+      }
+    }
+
     // Папки подборки может ещё не быть: она появляется вместе с первым файлом.
     if (downloadFiles && local.missing.some((item) => item.audio.url)) {
       await fs.mkdir(directory, { recursive: true });
@@ -777,6 +1045,19 @@ class VkSync {
 
     const downloaded = [];
     let skippedNoUrl = 0;
+    // Файл, который встал на место другой записи, не выбрасываем, а уносим в
+    // «Восстановленные»: имя трека теперь носит правильная запись, а старая
+    // остаётся на диске (её всё ещё можно послушать).
+    const backupDir = path.join(this.libraryRoot, 'Восстановленные', `Заменённые ${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}`);
+    const parkStale = async (staleName) => {
+      if (!staleName) return;
+      const from = path.join(directory, staleName);
+      try {
+        await fs.mkdir(backupDir, { recursive: true });
+        await fs.rename(from, path.join(backupDir, staleName));
+        summary.parkedStale = (summary.parkedStale || 0) + 1;
+      } catch { /* файл мог исчезнуть — не страшно */ }
+    };
     if (downloadFiles) {
       const withoutUrl = new Set(local.missing.filter((item) => !item.audio.url).map((item) => item.key));
       for (let index = 0; index < local.missing.length; index += 1) {
@@ -796,6 +1077,12 @@ class VkSync {
           continue;
         }
         try {
+          // Имя занято другой записью: освобождаем его, унося старый файл в
+          // «Восстановленные». Перезапись «на месте» потеряла бы прежний трек.
+          if (item.stale) {
+            await parkStale(item.stale);
+            usedNames.delete(item.stale.toLocaleLowerCase());
+          }
           const name = pickName(item.expected);
           const target = path.join(directory, name);
           await this.download(item.audio.url, target);
@@ -812,6 +1099,12 @@ class VkSync {
           } catch { /* индекс обновится в следующий раз */ }
           remembered[item.key] = name;
           if (!managed.includes(item.key)) managed.push(item.key);
+          // Запоминаем настоящую длину файла: следующий прогон будет сверяться
+          // с ней, а не с неточной duration из ВК.
+          try {
+            const measured = Number(await this.probeDuration(target)) || 0;
+            if (measured > 0) durations[item.key] = measured;
+          } catch { /* не смогли измерить — сверимся по ВК */ }
           summary.downloaded += 1;
           downloaded.push({ ...item, file: name });
           await this.persist();
@@ -826,7 +1119,9 @@ class VkSync {
     // Уже лежащие на диске треки запоминаем, но НЕ помечаем «своими»:
     // если их уберут из ВК, файлы пользователя останутся на месте.
     for (const item of local.present) {
-      if (!remembered[item.key]) remembered[item.key] = item.file;
+      // Перестановка имён уже поменяла файл, под которым живёт трек.
+      if (placedFile.has(item.key)) remembered[item.key] = placedFile.get(item.key);
+      else if (!remembered[item.key]) remembered[item.key] = item.file;
     }
     // Запись-дубль запоминает тот же файл, что и её близнец: иначе на следующем
     // прогоне она снова покажется отсутствующей и sync опять скачает « (2)».
@@ -879,6 +1174,20 @@ class VkSync {
     const state = await this.loadState();
     this.emit({ type: 'start' });
     const records = await this.listAudio(token);
+    // Песни, удалённые человеком: их не качаем. Запрет действует, пока файла
+    // с тем же ключом нет на диске: вернули файл из «Восстановленных» —
+    // песня снова обычная и встаёт на своё место в порядке ВК.
+    const deletions = await loadDeletions(this.userDataDir).catch(() => ({ keys: {} }));
+    let deletedKeys = null;
+    if (Object.keys(deletions.keys || {}).length) {
+      const onDisk = new Set();
+      for (const name of await this.listDirectoryIn(this.targetDir)) {
+        const parsed = splitFileName(name);
+        const key = keyOf(parsed.artist, parsed.title);
+        if (key) onDisk.add(key);
+      }
+      deletedKeys = activeKeys(deletions, onDisk);
+    }
     const summary = {
       total: 0,
       present: 0,
@@ -886,6 +1195,12 @@ class VkSync {
       downloaded: 0,
       covers: 0,
       removed: 0,
+      // Записи, пропущенные потому, что их удалил человек.
+      deleted: 0,
+      // Файлы, чьё имя держала другая запись: настоящая встала на своё место.
+      swapped: 0,
+      // Старые файлы, унесённые в «Восстановленные» вместо перезаписи.
+      parkedStale: 0,
       failed: [],
       unverified: [],
       noUrl: 0,
@@ -898,11 +1213,13 @@ class VkSync {
       directory: this.targetDir,
       remembered: state.files,
       managed: state.managed,
+      durations: state.durations,
       pending: { get keys() { return state.pending.files; }, set keys(v) { state.pending.files = v; } },
       downloadFiles,
       coverLimit,
       label: null,
       summary,
+      deletedKeys,
     });
     this.emit({ type: 'plan', ...summary });
 
@@ -958,20 +1275,34 @@ class VkSync {
         const folder = this.folderForPlaylist(playlist.title);
         // Владелец и обложка — для интерфейса: он показывает, чья это подборка
         // и как она выглядит в ВК, вместо случайной обложки первого трека.
+        //
+        // У сохранённой чужой подборки owner_id — это сам пользователь, а
+        // настоящий автор лежит в original.owner_id. Поэтому имя берём по
+        // original (если он есть), иначе по owner_id.
+        const authorId = Number(playlist.original?.owner_id ?? playlist.owner_id);
+        // Запасной вариант — только для своей подборки: если автора чужой нет
+        // в списке, подставлять себя было бы враньём.
+        const author = list.people?.get(authorId)
+          || (playlist.original ? null : list.people?.get(playlist.owner_id))
+          || null;
+        const ownerName = [author?.first_name || author?.name, author?.last_name]
+          .filter(Boolean).join(' ').trim();
         const meta = {
           owner: {
-            id: playlist.owner_id ?? null,
-            // ВК отдаёт либо имя целиком, либо имя и фамилию по отдельности.
-            name: [playlist.owner_first_name, playlist.owner_last_name]
-              .filter(Boolean).join(' ') || playlist.owner_name || '',
-            photo: playlist.photo?.photo_300 || playlist.photo?.photo_200
-              || playlist.photo?.photo_100 || playlist.photo || '',
+            id: Number.isFinite(authorId) ? authorId : null,
+            // Безымянных/удалённых авторов ВК отдаёт без имени: вместо пустой
+            // подписи пишем понятное «Автор подборки», а не «Из ВК».
+            name: ownerName || 'Автор подборки',
+            photo: author?.photo_200 || author?.photo_100 || '',
           },
-          cover: playlist.photo_recommended?.photo_300 || playlist.photo_recommended?.photo_270
-            || playlist.photo?.photo_300 || playlist.photo?.photo_270
+          cover: playlist.photo?.photo_600 || playlist.photo?.photo_300
+            || playlist.photo?.photo_270 || playlist.photo_recommended?.photo_600
+            || playlist.photo_recommended?.photo_300 || playlist.photo_recommended?.photo_270
             || playlist.photo_recommended?.photo_200 || playlist.photo?.photo_200 || '',
-          // Свои — те, чей владелец совпадает с аккаунтом, с которого идёт синк.
-          mine: ownerId != null && playlist.owner_id === ownerId,
+          // Свои — те, чей автор совпадает с аккаунтом, с которого идёт синк.
+          // Сохранённая чужая подборка хоть и принадлежит пользователю, но
+          // редактировать её он не может.
+          mine: authorId === ownerId && !playlist.original,
         };
         // directory — общая папка музыки; folder остаётся ключом памяти, чтобы
         // прошлые прогоны не пришлось сбрасывать.
@@ -1003,12 +1334,15 @@ class VkSync {
             directory,
             remembered: memory.files,
             managed: memory.managed,
+            // Длительности общие на всю библиотеку: трек один и тот же файл.
+            durations: state.durations,
             pending: pendingKeys,
             downloadFiles,
             coverLimit,
             label: folder,
             summary,
             shared: true,
+            deletedKeys,
           });
         } catch (error) {
           summary.failed.push({ artist: '', title: playlist.title, reason: error?.message || String(error), playlist: folder });
