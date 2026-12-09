@@ -22,9 +22,9 @@ function insideLibrary(root, target) {
   return Boolean(relative) && !relative.startsWith('..') && !path.isAbsolute(relative);
 }
 
-function deletedBackupDir(root, now = new Date()) {
+function deletedBackupDir(root, now = new Date(), label = DELETED_DIR) {
   const stamp = now.toISOString().slice(0, 19).replace(/[:T]/g, '-');
-  return path.join(root, RESTORED_DIR, `${DELETED_DIR} ${stamp}`);
+  return path.join(root, RESTORED_DIR, `${label} ${stamp}`);
 }
 
 // Перемещает файл в «Восстановленные» и возвращает путь, куда он лёг.

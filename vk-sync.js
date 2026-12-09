@@ -10,6 +10,7 @@ const path = require('node:path');
 const { audioFilesIn, relink, sha256 } = require('./dedupe');
 const { stripJunk, partKey, cleanTitle, songKey } = require('./clean-names');
 const { loadDeletions, activeKeys } = require('./deletions');
+const { deletedBackupDir } = require('./track-actions');
 
 const API_VERSION = '5.199';
 const API_URL = 'https://api.vk.com/method/';
@@ -1334,6 +1335,7 @@ class VkSync {
       const aliveFiles = new Set(Object.entries(remembered)
         .filter(([key]) => currentKeys.has(key))
         .map(([, file]) => String(file || '').toLocaleLowerCase()));
+      const removedDir = deletedBackupDir(this.libraryRoot, new Date(), 'Убрано из ВК');
       for (const item of local.removed) {
         if (shared || aliveFiles.has(String(item.file || '').toLocaleLowerCase())) {
           // Запись убрали, но файл общий или нужен близнецу: забываем только ключ.
@@ -1342,10 +1344,21 @@ class VkSync {
           delete remembered[item.key];
           continue;
         }
+        // Файл НЕ стираем: уносим в «Восстановленные/Убрано из ВК <дата>».
+        // Раньше здесь был unlink, и всё, что человек убрал из «Моей музыки» ВК,
+        // исчезало с диска без следа. Теперь файл можно вернуть обратно.
         const target = path.join(directory, item.file);
         try {
-          await fs.unlink(target);
+          const destination = path.join(removedDir, path.relative(this.libraryRoot, target));
+          await fs.mkdir(path.dirname(destination), { recursive: true });
+          try {
+            await fs.rename(target, destination);
+          } catch {
+            await fs.copyFile(target, destination);
+            await fs.unlink(target);
+          }
           summary.removed += 1;
+          summary.parkedRemoved = (summary.parkedRemoved || 0) + 1;
           const managedIndex = managed.indexOf(item.key);
           if (managedIndex >= 0) managed.splice(managedIndex, 1);
           delete remembered[item.key];
@@ -1398,6 +1411,8 @@ class VkSync {
       swapped: 0,
       // Старые файлы, унесённые в «Восстановленные» вместо перезаписи.
       parkedStale: 0,
+      // Файлы, убранные из ВК: не стёрты, а унесены в «Убрано из ВК».
+      parkedRemoved: 0,
       failed: [],
       unverified: [],
       noUrl: 0,

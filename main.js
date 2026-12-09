@@ -300,6 +300,8 @@ async function runVkSync(options = {}) {
           // своё имя, старая осталась версией/в «Восстановленных».
           swapped: summary.swapped || 0,
           parkedStale: summary.parkedStale || 0,
+          // Убранные из ВК файлы унесены в «Восстановленные/Убрано из ВК».
+          parkedRemoved: summary.parkedRemoved || 0,
           failed: summary.failed.length,
           noUrl: summary.noUrl || 0,
           // Записи ВК, которых после синхронизации нет на диске. Пустой список —

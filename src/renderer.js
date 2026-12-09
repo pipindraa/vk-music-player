@@ -1745,7 +1745,7 @@ function setVkUI(patch = {}) {
       const parts = [];
       if (downloaded) parts.push(`скачано ${downloaded}`);
       if (covers) parts.push(`обложек ${covers}`);
-      if (removed) parts.push(`удалено ${removed}`);
+      if (removed) parts.push(`убрано из ВК ${removed} (в «Восстановленные»)`);
       // missing — сколько записей ВК после сверки не нашлось на диске.
       if (missing) parts.push(`нет на диске ${missing}`);
       meta.textContent = parts.length
@@ -1882,7 +1882,8 @@ function vkSummaryStatus(s = {}) {
   // Файлы, где под именем трека лежала другая запись: их починили без
   // перекачки — настоящая запись встала на своё имя.
   if (s.swapped) parts.push(`исправлено файлов ${s.swapped}`);
-  if (s.removed) parts.push(`удалено ${s.removed}`);
+  // Это не удаление: файлы убраны из ВК и лежат в «Восстановленные/Убрано из ВК».
+  if (s.removed) parts.push(`убрано из ВК ${s.removed} (в «Восстановленные»)`);
   if (s.failed?.length) parts.push(`ошибок ${s.failed.length}`);
   // Сверка с диском: показываем только то, что ВК отдаёт со ссылкой, но чего
   // на диске нет. Иначе «без ссылки 186» пугает, хотя 182 из них уже скачаны.

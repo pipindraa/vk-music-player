@@ -512,6 +512,12 @@ test('массовое исчезновение треков удаляется 
     const second = await sync.run('token');
     assert.equal(second.removed, 19);
     assert.deepEqual(await fs.readdir(dir), ['A - T0.mp3']);
+    // Убранные файлы не стёрты: они в «Восстановленные/Убрано из ВК».
+    const restored = await fs.readdir(path.join(library, 'Восстановленные'));
+    assert.equal(restored.length, 1);
+    assert.match(restored[0], /^Убрано из ВК/);
+    const parked = await fs.readdir(path.join(library, 'Восстановленные', restored[0], 'Моя музыка'));
+    assert.equal(parked.length, 19);
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }
@@ -973,6 +979,30 @@ test('имя файла с длинным тире и номером трека 
     const summary = await sync.run('token');
     assert.equal(downloads, 0, 'это тот же трек, файл уже есть');
     assert.equal(summary.present, 1);
+    assert.equal(summary.downloaded, 0);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('вход в ВК при пустой памяти не перекачивает уже лежащую музыку', async () => {
+  const { root, library, userData } = await makeWorkspace(['A - One.mp3', 'B - Two.mp3']);
+  try {
+    // Свежая установка или вход в другой аккаунт: памяти синка нет вообще.
+    const sync = makeSync(library, userData, [
+      { owner_id: 1, id: 10, artist: 'A', title: 'One', duration: 100, date: 30, url: 'http://a' },
+      { owner_id: 1, id: 11, artist: 'B', title: 'Two', duration: 110, date: 20, url: 'http://b' },
+    ]);
+    let downloads = 0;
+    sync.download = async (url, target) => {
+      downloads += 1;
+      await fs.writeFile(target, 'y'.repeat(40000));
+      return 40000;
+    };
+
+    const summary = await sync.run('token');
+    assert.equal(downloads, 0, 'файлы уже на диске — качать нечего');
+    assert.equal(summary.present, 2);
     assert.equal(summary.downloaded, 0);
   } finally {
     await fs.rm(root, { recursive: true, force: true });
