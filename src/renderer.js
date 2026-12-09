@@ -1539,9 +1539,11 @@ function setUpdateUI(patch = {}) {
   const bar = $('#update-progress-bar');
   if (ver) ver.textContent = `v${s.installed || state.appVersion || '…'}`;
   if (badge) {
-    // Значок-замок: сохранён ли токен GitHub для приватных релизов.
-    badge.textContent = s.hasToken ? '•' : '🔒';
-    badge.title = s.hasToken ? 'Токен GitHub сохранён' : 'Нужен токен GitHub для обновлений';
+    // Значок только сообщает, что токен сохранён. Он больше не обязателен:
+    // релизы публичные, обновления проверяются и без токена.
+    badge.hidden = !s.hasToken;
+    badge.textContent = '•';
+    badge.title = 'Токен GitHub сохранён (не обязателен)';
     badge.classList.toggle('on', Boolean(s.hasToken));
   }
   const map = {
@@ -1552,9 +1554,9 @@ function setUpdateUI(patch = {}) {
     downloading: `Скачивание… ${s.percent || 0}%`,
     downloaded: `v${s.version} готова к установке`,
     dev: 'Dev-режим: автообновление в .exe',
-    'need-token': 'Нужен токен GitHub для проверки обновлений',
+    'need-token': 'Не удалось проверить обновления',
     error: s.authProblem
-      ? 'Токен GitHub не подошёл — обновите его в ⚙'
+      ? 'GitHub не отдал релизы — проверьте сеть'
       : `Ошибка: ${s.message || 'не удалось проверить'}`,
   };
   if (label) label.textContent = map[s.state] || s.state;
@@ -1562,10 +1564,8 @@ function setUpdateUI(patch = {}) {
   if (bar) bar.style.width = `${s.percent || 0}%`;
   if (check) check.disabled = s.state === 'checking' || s.state === 'downloading';
   if (action) {
-    // Если доступ к релизам не настроен, «Скачать» ведёт к вводу токена.
-    const needToken = s.state === 'need-token' || s.authProblem;
     action.hidden = !['available', 'downloaded', 'error', 'need-token'].includes(s.state);
-    action.textContent = s.state === 'downloaded' ? 'Установить' : needToken ? 'Ввести токен' : 'Скачать';
+    action.textContent = s.state === 'downloaded' ? 'Установить' : 'Скачать';
     action.disabled = false;
   }
 }
@@ -1659,7 +1659,9 @@ async function initUpdates() {
     });
     $('#update-action')?.addEventListener('click', async () => {
       if (updateState.state === 'need-token' || updateState.authProblem) {
-        openUpdateModal();
+        // Токен больше не требуется: показываем страницу релизов вместо
+        // тупика с вводом токена.
+        window.musicAPI.openReleases?.();
       } else if (updateState.state === 'available') {
         setUpdateUI({ state: 'downloading', percent: 0 });
         const r = await window.musicAPI.downloadUpdate();

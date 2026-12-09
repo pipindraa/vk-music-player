@@ -20,9 +20,9 @@ const { migratePlaylistFolders } = require('./library-migration');
 // выбрал папку. Раньше здесь стоял путь компьютера автора — на чужой машине
 // плеер при первом запуске показывал несуществующую папку.
 const DEFAULT_LIBRARY = '';
-// Репозиторий приватный: без токена GitHub отвечает 404, поэтому обновления
-// проверяются через PrivateGitHubProvider с токеном, который пользователь
-// один раз вставляет в приложении. Токен нужен только на чтение релизов.
+// Репозиторий публичный: релизы читаются анонимно, токен не обязателен.
+// Токен, если его вставить, просто повышает лимит запросов к GitHub и даёт
+// доступ к приватному фиду — на проверку обновлений он больше не влияет.
 const RELEASES_URL = 'https://github.com/pipindraa/vk-music-player/releases/latest';
 const GITHUB_OWNER = 'pipindraa';
 const GITHUB_REPO = 'vk-music-player';
@@ -93,12 +93,16 @@ async function saveGithubToken(token) {
   return value;
 }
 
-// Приватный фид включается, только если токен есть: без него GitHub отвечает 404.
+// Фид обновлений. Репозиторий публичный, поэтому токен не нужен вообще —
+// обновления проверяются анонимно, как у обычного пользователя. Токен, если
+// его когда-нибудь вставят, просто даёт более высокий лимит запросов к GitHub.
 async function applyUpdateFeed() {
   const token = await readGithubToken();
+  updateFeedPrivate = false;
   if (!token) {
-    updateFeedPrivate = false;
-    return false;
+    // Публичный фид: адрес берётся из app-update.yml, который кладёт сборка.
+    autoUpdater.setFeedURL({ provider: 'github', owner: GITHUB_OWNER, repo: GITHUB_REPO });
+    return true;
   }
   autoUpdater.setFeedURL({
     provider: 'github',
@@ -971,10 +975,8 @@ ipcMain.handle('window:set-mini', (event, enabled) => {
 
 ipcMain.handle('update:check', async () => {
   if (!app.isPackaged) return { state: 'dev', message: 'Автообновление работает только в установленном .exe' };
-  const hasFeed = updateFeedPrivate === true || await applyUpdateFeed();
-  if (!hasFeed) {
-    return { state: 'need-token', message: 'Для обновлений нужен токен GitHub: репозиторий приватный.' };
-  }
+  // Фид доступен всегда: публичный репозиторий не требует токена.
+  await applyUpdateFeed();
   try {
     const result = await autoUpdater.checkForUpdates();
     return { state: 'ok', version: result?.updateInfo?.version || app.getVersion() };
@@ -1144,9 +1146,10 @@ app.whenReady().then(() => {
   wireAutoUpdater();
   createWindow();
   if (app.isPackaged) {
-    // Токен читаем до проверки: приватный релиз без него не виден.
+    // Фид публичный: обновления проверяются и без токена. Токен только
+    // повышает лимит запросов к GitHub, поэтому проверка от него не зависит.
     applyUpdateFeed().finally(() => {
-      if (updateFeedPrivate) setTimeout(() => { autoUpdater.checkForUpdates().catch(() => {}); }, 4000);
+      setTimeout(() => { autoUpdater.checkForUpdates().catch(() => {}); }, 4000);
     });
   }
   // Автосинхронизация при запуске: только если вход в ВК уже выполнен.
