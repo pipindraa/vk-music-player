@@ -30,6 +30,8 @@ button { color: inherit; border: 0; cursor: pointer; }
 .nav-item:hover, .settings-button:hover { background:var(--panel-2); color:var(--text); }
 .nav-item.active { background:#26324d; color:#dbe5ff; }
 .nav-icon { width:18px; text-align:center; font-size:17px; }
+.nav-count { margin-left:auto; font-size:11px; color:var(--muted-2); background:var(--panel-3); border-radius:6px; padding:1px 6px; }
+.nav-item.active .nav-count { color:#dbe5ff; background:#ffffff1f; }
 .icon-button, .round-button { background:transparent; color:var(--muted); font-size:18px; padding:3px 6px; border-radius:7px; }
 .icon-button:hover, .round-button:hover { background:var(--panel-3); color:var(--text); }
 .sidebar-footer { margin-top:auto; padding-top:14px; border-top:1px solid var(--line); flex:none; }

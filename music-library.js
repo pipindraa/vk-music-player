@@ -462,13 +462,27 @@ async function scanLibrary(rootDirectory, options = {}) {
   // Если ни один файл не совпал с порядком ВК (чужая папка, старый дамп), то
   // делить нечего: «Моя музыка» — это вся библиотека, как раньше.
   const hasVk = tracks.some((track) => track.inVk);
-  for (const track of tracks) {
-    // Трек, который есть в ВК, остаётся в «Моей музыке», даже если он ещё и в
-    // подборке: в ВК подборка не убирает трек из «Моей музыки».
-    track.inMyMusic = !hasVk || track.inVk || !inPlaylist(track);
-  }
 
   const uniqueTracks = dedupeTracks(tracks);
+  // «Моя музыка» — это ровно порядок ВК и ничего после него. Место в порядке
+  // есть только у строки с номером `addedOrder`: у «версии» (второй файл той же
+  // песни) и у файла, которого в ВК нет, номера нет. Раньше такие строки
+  // сваливались в конец «Моей музыки», и под последним треком ВК шёл хвост из
+  // 49 файлов — человек спрашивал, что это. Теперь они живут в разделе «Не в ВК».
+  //
+  // Порядок ВК может быть неизвестен целиком (новая папка, ещё не было синка):
+  // тогда делить не на что и вся библиотека остаётся в «Моей музыке».
+  //
+  // «Не в ВК» — треки, у которых нет места в порядке ВК. Обычный локальный файл
+  // попадает сюда, только если он не живёт в подборке: там он и так виден.
+  // «Версия» — всегда сюда: подборка показывает основной файл той же песни,
+  // а второй файл иначе было бы не найти.
+  for (const track of uniqueTracks) {
+    track.inVkOrder = !hasVk || typeof track.addedOrder === 'number';
+    track.inMyMusic = track.inVkOrder;
+    const keepForPlaylist = Boolean(track.altVersion) ? false : inPlaylist(track);
+    track.notInVk = hasVk && !track.inVkOrder && !keepForPlaylist;
+  }
   const orderedUniqueTracks = [...uniqueTracks].sort((a, b) => {
     const ao = a.addedOrder ?? Number.MAX_SAFE_INTEGER;
     const bo = b.addedOrder ?? Number.MAX_SAFE_INTEGER;
@@ -529,5 +543,4 @@ async function scanLibrary(rootDirectory, options = {}) {
     playlists,
   };
 }
-
 module.exports = { AUDIO_EXTENSIONS, parseFilename, scanLibrary };

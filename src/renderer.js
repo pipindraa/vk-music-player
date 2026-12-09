@@ -151,6 +151,7 @@ function visibleTracks() {
   else if (state.artist) source = uniqueTracks().filter((track) => track.artist === state.artist);
   else if (state.view === 'recent') source = state.recent.map((ref) => findByRef(ref)).filter(Boolean);
   else if (state.view === 'myMusic') source = uniqueTracks().filter((track) => track.inMyMusic !== false);
+  else if (state.view === 'notInVk') source = uniqueTracks().filter((track) => track.notInVk);
   else if (state.view === 'playlists') source = uniqueTracks();
   else if (state.view === 'home') source = uniqueTracks();
   else source = uniqueTracks();
@@ -194,6 +195,7 @@ function sectionTitle() {
   if (state.view === 'recent') return 'Недавно слушали';
   if (state.view === 'playlists') return 'Плейлисты';
   if (state.view === 'myMusic') return 'Моя музыка';
+  if (state.view === 'notInVk') return 'Не в ВК';
   if (state.view === 'artists') return 'Музыканты';
   if (state.searchAll && state.search.trim()) return `Поиск: ${state.search.trim()}`;
   return 'Главная';
@@ -243,7 +245,9 @@ function updateHeader(tracks) {
           ? 'история'
           : state.view === 'myMusic'
             ? 'ваша коллекция'
-            : 'вся библиотека';
+            : state.view === 'notInVk'
+              ? 'нет в ВК'
+              : 'вся библиотека';
     $('#hero-subtitle').textContent = state.search
       ? `${total} ${pluralTracks(total)} по запросу «${state.search.trim()}»`
       : `${total} ${pluralTracks(total)} · ${kind}`;
@@ -669,6 +673,11 @@ function render(options = {}) { renderHome(); renderArtistsPage(); renderPlaylis
 // музыкант открываются с главной, поэтому «Главная» остаётся подсвеченной.
 function syncNavState() {
   const homeSections = isHome() || Boolean(state.playlist) || Boolean(state.artist);
+  const localCount = uniqueTracks().filter((track) => track.notInVk).length;
+  const localItem = document.querySelector('[data-view="notInVk"]');
+  if (localItem) localItem.hidden = localCount === 0;
+  const localCountNode = $('#not-in-vk-count');
+  if (localCountNode) localCountNode.textContent = localCount ? String(localCount) : '';
   document.querySelectorAll('.nav-item').forEach((item) => {
     const view = item.dataset.view;
     if (view === 'home') { item.classList.toggle('active', homeSections); return; }

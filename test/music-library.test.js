@@ -182,7 +182,7 @@ test('жёсткая ссылка версии не превращает её в
     await fs.rm(root, { recursive: true, force: true });
   }
 });
-test('«Моя музыка» — треки из ВК и всё, что вне подборок', async () => {
+test('«Моя музыка» — ровно порядок ВК, остальное уходит в «Не в ВК»', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'vk-player-'));
   await fs.mkdir(path.join(root, 'Моя музыка'), { recursive: true });
   await fs.writeFile(path.join(root, 'Моя музыка', 'vk - track.mp3'), 'audio');
@@ -202,10 +202,41 @@ test('«Моя музыка» — треки из ВК и всё, что вне 
     }],
   });
   const myMusic = library.uniqueTracks.filter((track) => track.inMyMusic !== false).map((track) => track.fileName).sort();
-  // Трек из ВК остаётся в «Моей музыке», даже если он ещё и в подборке.
-  assert.deepEqual(myMusic, ['loose - song.mp3', 'vk - also.mp3', 'vk - track.mp3']);
-  // Трек только из подборки в «Мою музыку» не попадает.
-  assert.equal(library.uniqueTracks.find((track) => track.fileName === 'pl - only.mp3').inMyMusic, false);
+  // В «Моей музыке» только то, у чего есть место в порядке ВК. Трек из ВК
+  // остаётся здесь, даже если он ещё и в подборке.
+  assert.deepEqual(myMusic, ['vk - also.mp3', 'vk - track.mp3']);
+  // Всё остальное — в отдельном разделе, а не хвостом под последним треком ВК.
+  // Трек, который живёт только в подборке, сюда не дублируется: он виден в ней.
+  const local = library.uniqueTracks.filter((track) => track.notInVk).map((track) => track.fileName).sort();
+  assert.deepEqual(local, ['loose - song.mp3']);
+  assert.equal(library.uniqueTracks.find((track) => track.fileName === 'loose - song.mp3').inMyMusic, false);
+  assert.equal(library.uniqueTracks.find((track) => track.fileName === 'pl - only.mp3').notInVk, false);
 
   await fs.rm(root, { recursive: true, force: true });
+});
+
+test('вторая версия песни из подборки видна в «Не в ВК»', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'vk-player-'));
+  try {
+    const music = path.join(root, 'Моя музыка');
+    await fs.mkdir(music, { recursive: true });
+    // Основной файл песни есть в ВК, он же лежит в подборке.
+    await fs.writeFile(path.join(music, 'a - one.mp3'), 'first-version');
+    await fs.writeFile(path.join(music, 'a - one (2).mp3'), 'second-version-different');
+    const order = path.join(root, 'order.json');
+    await fs.writeFile(order, JSON.stringify({ order: ['a - one.mp3'] }), 'utf8');
+
+    const library = await scanLibrary(root, {
+      orderPaths: [order],
+      playlists: [{ name: 'подборка', editable: true, trackIds: [keyFor('a', 'one')] }],
+    });
+    // Подборка показывает основной файл, но второй никуда не девается — он
+    // в «Не в ВК», иначе до него было бы не добраться.
+    const alt = library.uniqueTracks.find((track) => track.altVersion);
+    assert.ok(alt, 'версия должна существовать');
+    assert.equal(alt.notInVk, true);
+    assert.equal(alt.inMyMusic, false);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
 });
