@@ -1417,6 +1417,9 @@ class VkSync {
         summary.playlists.push({
           title: playlist.title,
           folder,
+          // id подборки ВК: база хранит его, чтобы переименование в ВК не
+          // создавало вторую плитку рядом со старой.
+          vkId: Number.isFinite(Number(playlist.id)) ? Number(playlist.id) : null,
           owner: meta.owner,
           cover: meta.cover,
           mine: meta.mine,

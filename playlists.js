@@ -66,6 +66,12 @@ function normalizeCover(value) {
   return /^https?:\/\//i.test(cover) ? cover.slice(0, 500) : '';
 }
 
+// id подборки ВК у чужих подборок бывает отрицательным, поэтому знак важен.
+function normalizeVkId(value) {
+  const id = Number(value);
+  return Number.isFinite(id) && id !== 0 ? String(id) : '';
+}
+
 function normalisePlaylist(item) {
   return {
     name: item.name.trim(),
@@ -73,6 +79,10 @@ function normalisePlaylist(item) {
     trackIds: normalizeKeys(item.trackIds || []),
     owner: normalizeOwner(item.owner),
     cover: normalizeCover(item.cover),
+    // Подборка из ВК помнит свой id: по нему её и узнают после переименования.
+    // Без этого название было единственным опознавательным знаком, и смена
+    // названия в ВК плодила вторую плитку, а старая замирала с прошлым составом.
+    vkId: normalizeVkId(item.vkId),
   };
 }
 
@@ -183,6 +193,13 @@ class PlaylistStore {
   find(name) {
     const wanted = String(name || '').trim().toLocaleLowerCase();
     return this.cache?.playlists.find((item) => item.name.toLocaleLowerCase() === wanted) || null;
+  }
+
+  // Та же подборка ВК после переименования: id не меняется, название — да.
+  findByVkId(vkId) {
+    const wanted = normalizeVkId(vkId);
+    if (!wanted) return null;
+    return this.cache?.playlists.find((item) => normalizeVkId(item.vkId) === wanted) || null;
   }
 
   async isEditable(name) {
@@ -333,9 +350,9 @@ class PlaylistStore {
   async ensure(name, { editable = false, keys = [], meta = {} } = {}) {
     const clean = normalizeName(name);
     await this.load();
-    let playlist = this.find(clean);
+    let playlist = this.findByVkId(meta.vkId) || this.find(clean);
     if (!playlist) {
-      playlist = { name: clean, editable, trackIds: [], owner: null, cover: '' };
+      playlist = { name: clean, editable, trackIds: [], owner: null, cover: '', vkId: normalizeVkId(meta.vkId) };
       this.cache.playlists.push(playlist);
     }
     const have = new Set(playlist.trackIds);
@@ -349,12 +366,16 @@ class PlaylistStore {
   // Синхронизация подборки из ВК: состав заменяется целиком, чтобы удалённое
   // в ВК уходило и из плеера. Свою (редактируемую) подборку так не трогаем:
   // в ней могут быть треки, добавленные вручную.
+  //
+  // Подборку ищем по id ВК, а не только по названию: человек переименовывает
+  // подборку в ВК (добавил эмодзи, поправил регистр) — иначе появлялась вторая
+  // плитка, а старая оставалась с прошлым составом.
   async syncFromVk(name, keys, meta = {}) {
     const clean = normalizeName(name);
     await this.load();
-    let playlist = this.find(clean);
+    let playlist = this.findByVkId(meta.vkId) || this.find(clean);
     if (!playlist) {
-      playlist = { name: clean, editable: false, trackIds: [], owner: null, cover: '' };
+      playlist = { name: clean, editable: false, trackIds: [], owner: null, cover: '', vkId: normalizeVkId(meta.vkId) };
       this.cache.playlists.push(playlist);
     } else if (playlist.editable) {
       // Свою подборку только дополняем: удаление из ВК не должно стирать
@@ -363,6 +384,11 @@ class PlaylistStore {
       this.applyVkMeta(playlist, meta);
       await this.save();
       return result;
+    } else if (playlist.name !== clean) {
+      // Та же подборка, но в ВК её переименовали. Меняем подпись на месте:
+      // старая плитка не должна остаться призраком.
+      const clash = this.find(clean);
+      if (!clash || clash === playlist) playlist.name = clean;
     }
     playlist.trackIds = normalizeKeys(keys);
     this.applyVkMeta(playlist, meta);
@@ -378,6 +404,9 @@ class PlaylistStore {
     if (meta.owner !== undefined) playlist.owner = normalizeOwner(meta.owner);
     if (meta.cover !== undefined) playlist.cover = normalizeCover(meta.cover);
     if (meta.mine !== undefined) playlist.mine = Boolean(meta.mine);
+    // id подборки ВК: по нему подборку узнают после переименования.
+    const vkId = normalizeVkId(meta.vkId);
+    if (vkId) playlist.vkId = vkId;
   }
 }
 

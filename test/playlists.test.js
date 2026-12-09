@@ -134,6 +134,28 @@ test('подборка ВК заменяет состав, а своя — то�
   await cleanup(root, userData);
 });
 
+test('переименование подборки в ВК не плодит вторую плитку', async () => {
+  const root = await makeLibrary();
+  const { store, userData } = await makeStore(root, []);
+
+  // Подборка приходит из ВК со своим id.
+  await store.syncFromVk('любимое', [keyFor('artist', 'one')], { vkId: 10, mine: false });
+  // В ВК её переименовали: id тот же, название новое, состав пополнился.
+  await store.syncFromVk('любимое 💜', [keyFor('artist', 'one'), keyFor('artist', 'two')], { vkId: 10, mine: false });
+
+  const state = await store.state();
+  const named = state.playlists.filter((item) => item.name.startsWith('любимое'));
+  assert.equal(named.length, 1, 'должна остаться одна подборка, а не две');
+  assert.equal(named[0].name, 'любимое 💜', 'название должно обновиться на новое из ВК');
+  assert.deepEqual(named[0].trackIds, [keyFor('artist', 'one'), keyFor('artist', 'two')]);
+
+  // Повторный синк без изменений тоже ничего не добавляет.
+  await store.syncFromVk('любимое 💜', [keyFor('artist', 'one')], { vkId: 10, mine: false });
+  assert.equal((await store.state()).playlists.length, 1);
+
+  await cleanup(root, userData);
+});
+
 test('импорт файла снаружи кладёт его в «Мою музыку» и в подборку', async () => {
   const root = await makeLibrary();
   const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'vk-outside-'));

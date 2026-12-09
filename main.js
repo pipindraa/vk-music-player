@@ -222,7 +222,8 @@ async function rememberVkPlaylists(summary) {
     const name = entry?.folder || entry?.title;
     if (!name || !Array.isArray(entry.keys)) continue;
     // Кто владелец и какая обложка — приходит с каждой синхронизацией из ВК.
-    const meta = { owner: entry.owner, cover: entry.cover, mine: entry.mine };
+    // vkId — тот же: по нему подборку узнают после переименования в ВК.
+    const meta = { owner: entry.owner, cover: entry.cover, mine: entry.mine, vkId: entry.vkId };
     try {
       if (entry.complete) await store.syncFromVk(name, entry.keys, meta);
       else if (entry.keys.length) await store.ensure(name, { editable: false, keys: entry.keys, meta });
