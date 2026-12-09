@@ -1,6 +1,6 @@
 {
   "name": "vk-music-player",
-  "version": "0.9.9",
+  "version": "0.9.10",
   "description": "Local VK-style music player for a personal music library",
   "main": "main.js",
   "author": "kiril",
@@ -45,7 +45,6 @@
       "track-actions.js",
       "deletions.js",
       "library-migration.js",
-      "data/**/*",
       "src/**/*",
       "package.json"
     ],
