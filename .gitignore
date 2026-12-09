@@ -7,3 +7,5 @@ Thumbs.db
 *.local
 patch_*.py
 make_shortcut.ps1
+
+data/vk-order.json
