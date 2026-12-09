@@ -22,6 +22,10 @@ const MAX_AUDIO = 10000;
 // файл могли переименовать, и расхождение всплывёт только через месяц.
 const VERIFY_FILES = true;
 const UA = 'MoyaMuzyka/1.0 (local music player)';
+// Имя основной папки библиотеки. Человек может выбрать папкой и её саму —
+// тогда новые файлы должны лечь рядом с музыкой, а не во вложенную копию.
+const MY_MUSIC_DIR = 'Моя музыка';
+const PLAYLISTS_DIR = 'Плейлисты';
 
 // VK отвечает на эти коды понятной причиной; остальное показываем как есть.
 const VK_ERRORS = {
@@ -151,11 +155,33 @@ function uniqueBy(list, getId) {
   return out;
 }
 
+// Разбор имени файла. Раньше имя делилось только по « - », поэтому файлы с
+// длинным тире («Art — Song»), с номером трека впереди («01. Art - Song») или
+// с подчёркиванием считались «неизвестным исполнителем». Синк не узнавал в них
+// уже скачанный трек и качал его заново при каждом удобном случае.
+//
+// Правила те же, что у сканера библиотеки (music-library.js): иначе плеер
+// показывает трек, а синк считает, что файла нет.
+const NAME_SEPARATORS = [' - ', ' – ', ' — ', ' − '];
+
 function splitFileName(fileName) {
-  const stem = fileName.replace(/\.[^.]+$/, '');
-  const separator = stem.indexOf(' - ');
-  if (separator === -1) return { artist: '', title: stem };
-  return { artist: stem.slice(0, separator), title: stem.slice(separator + 3) };
+  let stem = fileName.replace(/\.[^.]+$/, '');
+  // Номер трека впереди: «01. Art - Song», «1) Art - Song», «01 - Art - Song».
+  stem = stem.replace(/^\d{1,3}\s*[.)]\s+/, '').replace(/^\d{1,3}\s+[-–—−]\s+(?=.*\s[-–—−]\s)/, '');
+  let at = -1;
+  let width = 0;
+  for (const separator of NAME_SEPARATORS) {
+    const index = stem.indexOf(separator);
+    if (index !== -1 && (at === -1 || index < at)) {
+      at = index;
+      width = separator.length;
+    }
+  }
+  if (at === -1) return { artist: '', title: stem };
+  return {
+    artist: stem.slice(0, at).trim(),
+    title: stem.slice(at + width).trim(),
+  };
 }
 
 class VkSync {
@@ -177,12 +203,21 @@ class VkSync {
 
   // Папки считаются от корня библиотеки каждый раз: корень может смениться
   // через «Выбрать папку», и запомненный путь стал бы врать.
+  //
+  // Если человек выбрал папкой саму «Мою музыку» (а музыка лежит именно там),
+  // нельзя лезть в «Моя музыка/Моя музыка»: синк не видел бы уже скачанные
+  // файлы и заново качал весь список. Тогда корнем считаем её саму.
   get targetDir() {
-    return path.join(this.libraryRoot, 'Моя музыка');
+    if (this.isMyMusicRoot) return this.libraryRoot;
+    return path.join(this.libraryRoot, MY_MUSIC_DIR);
+  }
+
+  get isMyMusicRoot() {
+    return path.basename(path.resolve(this.libraryRoot)).toLocaleLowerCase() === MY_MUSIC_DIR.toLocaleLowerCase();
   }
 
   get playlistsDir() {
-    return path.join(this.libraryRoot, 'Плейлисты');
+    return path.join(this.libraryRoot, PLAYLISTS_DIR);
   }
 
   async loadState() {
@@ -419,6 +454,47 @@ class VkSync {
     }
   }
 
+  // Файлы всей библиотеки: «Моя музыка», старые «Плейлисты» и всё, что человек
+  // положил прямо в выбранную папку или в свои подпапки. Человек может заранее
+  // скопировать музыку куда угодно внутри библиотеки — синк обязан увидеть эти
+  // файлы, иначе он скачает всё заново поверх уже имеющегося.
+  async #libraryFiles() {
+    if (this.libraryFiles && this.libraryFilesRoot === this.libraryRoot) return this.libraryFiles;
+    const skip = new Set(['Восстановленные', 'Служебные']);
+    const out = new Map();
+    const walk = async (directory) => {
+      let entries;
+      try {
+        entries = await fs.readdir(directory, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const entry of entries) {
+        const full = path.join(directory, entry.name);
+        if (entry.isDirectory()) {
+          if (skip.has(entry.name)) continue;
+          await walk(full);
+          continue;
+        }
+        if (!/\.mp3$/i.test(entry.name)) continue;
+        // Имя -> путь. Одно и то же имя в разных папках: оставляем «Мою музыку».
+        const lower = entry.name.toLocaleLowerCase();
+        const previous = out.get(lower);
+        if (!previous || this.#isMainPath(full)) out.set(lower, full);
+      }
+    };
+    await walk(this.libraryRoot);
+    this.libraryFiles = out;
+    this.libraryFilesRoot = this.libraryRoot;
+    return out;
+  }
+
+  // Лежит ли файл в основной папке библиотеки (а не в старой папке подборки).
+  #isMainPath(filePath) {
+    const main = path.resolve(this.targetDir).toLocaleLowerCase();
+    return path.resolve(path.dirname(filePath)).toLocaleLowerCase() === main;
+  }
+
   // Длительность mp3 в секундах, без внешних программ: читаем первые кадры и
   // считаем, сколько сэмплов они содержат. Битые/нечитаемые файлы дают 0 —
   // тогда сравнение по длительности не срабатывает, и трек скачивается как
@@ -524,6 +600,10 @@ class VkSync {
     // Без корня библиотеки targetDir был бы относительным путём: план читал бы
     // файлы из рабочего каталога приложения и врал про «уже скачано».
     if (!this.libraryRoot) throw new VkError(0, 'Сначала выберите папку с музыкой.', 'plan');
+    // Список файлов библиотеки — свежий на каждый вызов: файлы могли появиться
+    // или исчезнуть с прошлого раза.
+    this.libraryFiles = null;
+    this.libraryFilesRoot = null;
     const state = await this.loadState();
     const directory = options.directory || this.targetDir;
     const remembered = options.remembered || state.files;
@@ -545,12 +625,21 @@ class VkSync {
     // Удалённые человеком песни: они не «пропали», их просто не надо качать.
     const deletions = await loadDeletions(this.userDataDir).catch(() => ({ keys: {} }));
     const onDisk = new Set();
-    for (const name of files) {
+    for (const name of [...files, ...(await this.#libraryFiles()).keys()]) {
       const parsed = splitFileName(name);
       const key = keyOf(parsed.artist, parsed.title);
       if (key) onDisk.add(key);
     }
     const deletedKeys = activeKeys(deletions, onDisk);
+    // Треки, лежащие в других папках библиотеки (человек скопировал музыку
+    // заранее в корень или в свою подпапку): план тоже должен их видеть.
+    const elsewhere = await this.#libraryFiles();
+    const elsewhereByKey = new Map();
+    for (const [lower, full] of elsewhere) {
+      const parsed = splitFileName(lower);
+      const key = trackKey(parsed.artist, parsed.title);
+      if (key !== '\u0000' && !elsewhereByKey.has(key)) elsewhereByKey.set(key, full);
+    }
     // Та же сверка, что и в #syncFolder: имя файла ещё не доказывает, что в нём
     // лежит нужная запись. Если под именем ВК другая песня, а верная — в копии
     // « (2)», план должен считать трек найденным (под копией).
@@ -645,6 +734,18 @@ class VkSync {
         present.push({ key, artist, title, file: twin, audio });
         continue;
       }
+      // Трек лежит в другой папке библиотеки — он скачан, качать нечего.
+      const elsewherePath = elsewhereByKey.get(trackKey(artist, title));
+      if (elsewherePath) {
+        const fileDuration = Number(await this.probeDuration(elsewherePath)) || 0;
+        const known = Number(durations[key]) > 0 ? Number(durations[key]) : Number(audio.duration) || 0;
+        const fits = !fileDuration || !known || Math.abs(known - fileDuration) <= Math.max(5, known * 0.1);
+        if (fits) {
+          present.push({ key, artist, title, file: path.basename(elsewherePath), audio });
+          if (fileDuration > 0) durations[key] = fileDuration;
+          continue;
+        }
+      }
       missing.push({ key, artist, title, expected, audio });
     }
 
@@ -706,8 +807,8 @@ class VkSync {
     if (this.sizeIndex && this.sizeIndexRoot === this.libraryRoot) return this.sizeIndex;
     const index = new Map();
     const files = [
-      ...await audioFilesIn(path.join(this.libraryRoot, 'Моя музыка')),
-      ...await audioFilesIn(path.join(this.libraryRoot, 'Плейлисты')),
+      ...await audioFilesIn(this.targetDir),
+      ...await audioFilesIn(this.playlistsDir),
     ];
     for (const file of files) {
       try {
@@ -802,6 +903,10 @@ class VkSync {
     // Хозяева имён пересчитываются на каждый прогон: библиотека могла
     // измениться, и запоминать их между запусками нельзя.
     this.#nameOwners = null;
+    // Обход библиотеки тоже: за прошлый прогон файлы могли скачаться, переехать
+    // или исчезнуть. Устаревший список заставил бы качать уже скачанное.
+    this.libraryFiles = null;
+    this.libraryFilesRoot = null;
     this.running = this.#run(token, options).finally(() => { this.running = null; });
     return this.running;
   }
@@ -827,6 +932,18 @@ class VkSync {
       const parsed = splitFileName(name);
       const key = trackKey(parsed.artist, parsed.title);
       if (key !== '\u0000' && !byKey.has(key)) byKey.set(key, name);
+    }
+    // Файлы, лежащие в других папках библиотеки (человек скопировал музыку
+    // заранее — в корень выбранной папки или в свою подпапку). Их тоже считаем
+    // скачанными: иначе синк качает всё заново и плодит копии.
+    const elsewhere = await this.#libraryFiles();
+    const elsewhereByKey = new Map();
+    for (const [lower, full] of elsewhere) {
+      const inDirectory = path.dirname(full).toLocaleLowerCase() === path.resolve(directory).toLocaleLowerCase();
+      if (inDirectory) continue;
+      const parsed = splitFileName(lower);
+      const key = trackKey(parsed.artist, parsed.title);
+      if (key !== '\u0000' && !elsewhereByKey.has(key)) elsewhereByKey.set(key, full);
     }
     // ВК хранит одну и ту же песню несколькими записями (разные id, одинаковые
     // исполнитель, название и длительность). В папке такая песня должна лежать
@@ -982,6 +1099,22 @@ class VkSync {
           if (measured > 0) durations[key] = measured;
         }
         continue;
+      }
+      // Трек уже лежит в другой папке библиотеки (человек скопировал музыку
+      // заранее). Считаем его скачанным: файл на месте, качать нечего.
+      // Проверяем длительность, если она известна: под тем же именем могла
+      // лежать другая версия песни.
+      const elsewherePath = elsewhereByKey.get(trackKey(artist, title));
+      if (elsewherePath) {
+        const fileDuration = Number(await this.probeDuration(elsewherePath)) || 0;
+        const known = Number(durations[key]) > 0 ? Number(durations[key]) : Number(audio.duration) || 0;
+        const fits = !fileDuration || !known || Math.abs(known - fileDuration) <= Math.max(5, known * 0.1);
+        if (fits) {
+          const name = path.basename(elsewherePath);
+          local.present.push({ key, artist, title, file: name, audio, elsewhere: elsewherePath });
+          if (fileDuration > 0) durations[key] = fileDuration;
+          continue;
+        }
       }
       if (twin && !claimedByAnother) {
         // Копия совпадает с длиной ВК, а файл под именем — нет. Значит имя
@@ -1243,7 +1376,9 @@ class VkSync {
     let deletedKeys = null;
     if (Object.keys(deletions.keys || {}).length) {
       const onDisk = new Set();
-      for (const name of await this.listDirectoryIn(this.targetDir)) {
+      // Не только «Моя музыка»: человек мог положить вернувшийся файл в корень
+      // выбранной папки или в свою подпапку.
+      for (const name of (await this.#libraryFiles()).keys()) {
         const parsed = splitFileName(name);
         const key = keyOf(parsed.artist, parsed.title);
         if (key) onDisk.add(key);
@@ -1459,10 +1594,16 @@ class VkSync {
     const names = await this.listDirectoryIn(directory);
     const byName = new Set(names.map((name) => name.toLocaleLowerCase()));
     const byKey = new Set();
-    for (const name of names) {
+    const addKey = (name) => {
       const parsed = splitFileName(name);
       const key = trackKey(parsed.artist, parsed.title);
       if (key !== '\u0000') byKey.add(key);
+    };
+    for (const name of names) addKey(name);
+    // Файлы из других папок библиотеки — тоже доказательство, что трек на месте.
+    for (const lower of (await this.#libraryFiles()).keys()) {
+      byName.add(lower);
+      addKey(lower);
     }
     const unverified = [];
     // Дубли одной песни (одинаковые исполнитель, название и длительность) —

@@ -887,3 +887,94 @@ test('вернувшийся файл снимает запрет на скач�
     await fs.rm(root, { recursive: true, force: true });
   }
 });
+
+// --- Уже скачанное не качается заново ---------------------------------------
+//
+// Человек может заранее скопировать музыку: в корень выбранной папки, в свою
+// подпапку, или выбрать папкой саму «Мою музыку». Раньше синк смотрел только
+// в «Мою музыку», не узнавал такие файлы и качал весь список заново поверх них.
+
+test('музыка лежит в корне выбранной папки — повторно не качается', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'vk-sync-flat-'));
+  const library = path.join(root, 'library');
+  const userData = path.join(root, 'userdata');
+  await fs.mkdir(library, { recursive: true });
+  await fs.mkdir(userData, { recursive: true });
+  try {
+    // Файл лежит прямо в выбранной папке, без подпапки «Моя музыка».
+    await fs.writeFile(path.join(library, 'A - One.mp3'), 'x'.repeat(40000));
+
+    const sync = makeSync(library, userData, [
+      { owner_id: 1, id: 10, artist: 'A', title: 'One', duration: 100, date: 30, url: 'http://a' },
+    ]);
+    let downloads = 0;
+    sync.download = async (url, target) => {
+      downloads += 1;
+      await fs.writeFile(target, 'y'.repeat(40000));
+      return 40000;
+    };
+
+    const summary = await sync.run('token');
+    assert.equal(downloads, 0, 'файл уже на диске — качать нечего');
+    assert.equal(summary.present, 1);
+    assert.equal(summary.downloaded, 0);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('папкой выбрана сама «Моя музыка» — файлы находятся, а не качаются заново', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'vk-sync-self-'));
+  const library = path.join(root, 'Моя музыка');
+  const userData = path.join(root, 'userdata');
+  await fs.mkdir(library, { recursive: true });
+  await fs.mkdir(userData, { recursive: true });
+  try {
+    await fs.writeFile(path.join(library, 'A - One.mp3'), 'x'.repeat(40000));
+
+    const sync = makeSync(library, userData, [
+      { owner_id: 1, id: 10, artist: 'A', title: 'One', duration: 100, date: 30, url: 'http://a' },
+    ]);
+    let downloads = 0;
+    sync.download = async (url, target) => {
+      downloads += 1;
+      await fs.writeFile(target, 'y'.repeat(40000));
+      return 40000;
+    };
+
+    const summary = await sync.run('token');
+    assert.equal(downloads, 0, 'не должно появляться «Моя музыка/Моя музыка»');
+    assert.equal(summary.present, 1);
+    // Вложенной папки нет — иначе файлы легли бы в неё.
+    await assert.rejects(() => fs.stat(path.join(library, 'Моя музыка')));
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('имя файла с длинным тире и номером трека узнаётся', async () => {
+  const { root, library, userData } = await makeWorkspace(['A - One.mp3']);
+  try {
+    const dir = path.join(library, 'Моя музыка');
+    // Имена, которые понимает сканер библиотеки, но раньше не понимал синк.
+    await fs.rm(path.join(dir, 'A - One.mp3'), { force: true });
+    await fs.writeFile(path.join(dir, '01. A — One.mp3'), 'x'.repeat(40000));
+
+    const sync = makeSync(library, userData, [
+      { owner_id: 1, id: 10, artist: 'A', title: 'One', duration: 100, date: 30, url: 'http://a' },
+    ]);
+    let downloads = 0;
+    sync.download = async (url, target) => {
+      downloads += 1;
+      await fs.writeFile(target, 'y'.repeat(40000));
+      return 40000;
+    };
+
+    const summary = await sync.run('token');
+    assert.equal(downloads, 0, 'это тот же трек, файл уже есть');
+    assert.equal(summary.present, 1);
+    assert.equal(summary.downloaded, 0);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
