@@ -1,6 +1,6 @@
 {
   "name": "vk-music-player",
-  "version": "0.9.12",
+  "version": "0.9.13",
   "description": "Local VK-style music player for a personal music library",
   "main": "main.js",
   "author": "kiril",
@@ -25,7 +25,7 @@
   },
   "build": {
     "appId": "com.kiril.vkmusicplayer",
-    "productName": "Моя музыка",
+    "productName": "РњРѕСЏ РјСѓР·С‹РєР°",
     "directories": {
       "output": "dist",
       "buildResources": "build"
@@ -65,7 +65,7 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "Моя музыка"
+      "shortcutName": "РњРѕСЏ РјСѓР·С‹РєР°"
     },
     "generateUpdatesFilesForAllChannels": true,
     "publish": [

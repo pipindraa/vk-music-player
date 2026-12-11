@@ -2,12 +2,18 @@
 
 const state = {
   library: null,
-  // Главная — как в ВК: сверху плейлисты, ниже музыканты. «Мою музыку»,
-  // историю и любимые открывают из левого меню.
-  view: 'home',
+  // Открываем сразу «Мою музыку»: это то, за чем человек заходит в плеер.
+  // Главная с полками осталась отдельным разделом.
+  view: 'myMusic',
   playlist: null,
   artist: null,
   artistFilter: '',
+  // «Все» или «Мои» на странице музыкантов.
+  artistScope: 'all',
+  // Кого человек отслеживает (как «подписки» в ВК). Живёт в localStorage:
+  // это вкус, а не часть библиотеки.
+  followed: readFollowedArtists(),
+  theme: localStorage.getItem('theme') || 'dark',
   search: '',
   // Поиск с главной идёт по всей библиотеке, а не только по «Моей музыке».
   searchAll: false,
@@ -50,6 +56,16 @@ const state = {
 const $ = (selector) => document.querySelector(selector);
 const audio = $('#audio');
 const audioState = { context: null, gain: null };
+
+// Битое значение в localStorage не должно мешать запуску плеера.
+function readFollowedArtists() {
+  try {
+    const raw = JSON.parse(localStorage.getItem('followedArtists') || '[]');
+    return new Set(Array.isArray(raw) ? raw.filter((name) => typeof name === 'string') : []);
+  } catch {
+    return new Set();
+  }
+}
 
 function formatTime(seconds) {
   if (!Number.isFinite(seconds)) return '0:00';
@@ -152,6 +168,7 @@ function visibleTracks() {
   else if (state.view === 'recent') source = state.recent.map((ref) => findByRef(ref)).filter(Boolean);
   else if (state.view === 'myMusic') source = uniqueTracks().filter((track) => track.inMyMusic !== false);
   else if (state.view === 'notInVk') source = uniqueTracks().filter((track) => track.notInVk);
+  else if (state.view === 'settings') source = [];
   else if (state.view === 'playlists') source = uniqueTracks();
   else if (state.view === 'home') source = uniqueTracks();
   else source = uniqueTracks();
@@ -197,20 +214,83 @@ function sectionTitle() {
   if (state.view === 'myMusic') return 'Моя музыка';
   if (state.view === 'notInVk') return 'Не в ВК';
   if (state.view === 'artists') return 'Музыканты';
+  if (state.view === 'settings') return 'Настройки';
   if (state.searchAll && state.search.trim()) return `Поиск: ${state.search.trim()}`;
   return 'Главная';
+}
+
+// Путь в шапке: «Музыка / Музыканты / Кино». Промежуточные шаги кликабельны —
+// вернуться к списку музыкантов можно прямо здесь, а не только через меню.
+function renderBreadcrumbs() {
+  const box = $('#breadcrumbs');
+  if (!box) return;
+  const crumbs = [{ label: 'Музыка', view: 'home' }];
+  if (state.playlist) {
+    crumbs.push({ label: 'Плейлисты', view: 'playlists' });
+    crumbs.push({ label: state.playlist });
+  } else if (state.artist) {
+    crumbs.push({ label: 'Музыканты', view: 'artists' });
+    crumbs.push({ label: state.artist });
+  } else {
+    crumbs.push({ label: sectionTitle() });
+  }
+  box.innerHTML = crumbs.map((crumb, index) => {
+    const sep = index ? '<b>/</b>' : '';
+    if (index === crumbs.length - 1) {
+      return `${sep}<strong id="current-section">${escapeHtml(crumb.label)}</strong>`;
+    }
+    return `${sep}<button class="crumb-link" data-crumb="${escapeHtml(crumb.view || 'home')}">${escapeHtml(crumb.label)}</button>`;
+  }).join('');
+}
+
+function goToCrumb(view) {
+  state.playlist = null;
+  state.artist = null;
+  state.search = '';
+  state.searchAll = false;
+  const input = $('#search-input');
+  if (input) input.value = '';
+  state.view = view || 'home';
+  render();
+  document.querySelector('.content')?.scrollTo({ top: 0 });
 }
 
 function updateHeader(tracks) {
   const title = sectionTitle();
   const eyebrow = $('#hero-eyebrow');
   const home = isHome();
-  $('#current-section').textContent = title;
   $('#list-title').textContent = title;
   $('#list-meta').textContent = `${tracks.length} ${pluralBy(tracks.length, 'композиция', 'композиции', 'композиций')}`;
   $('#hero-title').textContent = title;
+  // Кнопка «Отслеживать» есть только на странице музыканта и показывает
+  // текущее состояние подписки.
+  const followButton = $('#artist-follow');
+  if (followButton) {
+    followButton.hidden = !state.artist;
+    if (state.artist) {
+      const followed = state.followed.has(state.artist);
+      followButton.textContent = followed ? '★ Вы подписаны' : '☆ Отслеживать';
+      followButton.classList.toggle('active', followed);
+      followButton.title = followed
+        ? 'Музыкант в списке «Мои» на странице музыкантов'
+        : 'Добавить музыканта в «Мои»';
+    }
+  }
   const actions = document.querySelector('.page-actions');
-  if (actions) actions.hidden = home || state.view === 'artists' || state.view === 'playlists' || Boolean(state.library?.folderMissing);
+  if (actions) {
+    actions.hidden = home
+      || (state.view === 'artists' && !state.artist)
+      || (state.view === 'playlists' && !state.playlist)
+      || state.view === 'settings'
+      || Boolean(state.library?.folderMissing);
+  }
+  if (state.view === 'settings') {
+    $('#hero-subtitle').textContent = state.library?.folderMissing
+      ? 'Папка с музыкой ещё не выбрана'
+      : 'Папка, тема, ВКонтакте и обновления — всё в одном месте';
+    if (eyebrow) eyebrow.textContent = 'НАСТРОЙКИ';
+    return;
+  }
   if (home && state.library) {
     const playlists = realPlaylists().length;
     const artists = artistSummary().length;
@@ -227,9 +307,12 @@ function updateHeader(tracks) {
     if (eyebrow) eyebrow.textContent = 'ПЕРВЫЙ ЗАПУСК';
     return;
   }
-  if (state.view === 'artists' && state.library) {
+  if (state.view === 'artists' && !state.artist && state.library) {
     const artists = artistSummary().length;
-    $('#hero-subtitle').textContent = `${artists} ${pluralBy(artists, 'музыкант', 'музыканта', 'музыкантов')} в вашей коллекции`;
+    const followed = artistSummary().filter((artist) => artist.followed).length;
+    $('#hero-subtitle').textContent = followed
+      ? `${artists} ${pluralBy(artists, 'музыкант', 'музыканта', 'музыкантов')}, из них ${followed} в «Моих»`
+      : `${artists} ${pluralBy(artists, 'музыкант', 'музыканта', 'музыкантов')} в вашей коллекции`;
     if (eyebrow) eyebrow.textContent = 'ВАША БИБЛИОТЕКА';
     return;
   }
@@ -316,7 +399,7 @@ function artistCoverMarkup(name) {
 function renderPlaylistsPage() {
   const page = $('#playlists-page');
   if (!page) return;
-  const active = state.view === 'playlists';
+  const active = state.view === 'playlists' && !state.playlist;
   page.hidden = !active;
   if (!active) return;
   const playlists = realPlaylists();
@@ -331,10 +414,24 @@ function renderPlaylistsPage() {
   queuePlaylistCovers();
 }
 
+// Настройки — отдельная страница: папка, тема, ВК и обновления. Раньше всё это
+// висело внизу бокового меню и отвлекало от музыки.
+function renderSettings() {
+  const page = $('#settings-page');
+  if (!page) return;
+  const active = state.view === 'settings';
+  page.hidden = !active;
+  if (!active) return;
+  const path = state.library?.root || 'Папка не выбрана';
+  const pathNode = $('#settings-library-path');
+  if (pathNode) pathNode.textContent = path;
+  renderThemeGrid();
+}
+
 function openPlaylist(name) {
   state.playlist = name;
   state.artist = null;
-  state.view = 'home';
+  state.view = 'playlists';
   // Строка поиска не должна незаметно фильтровать открытую подборку.
   state.search = '';
   state.searchAll = false;
@@ -347,7 +444,9 @@ function openPlaylist(name) {
 function openArtist(name) {
   state.artist = name;
   state.playlist = null;
-  state.view = 'home';
+  // Остаёмся в разделе «Музыканты»: так подсвечено меню, а крошка
+  // «Музыканты» ведёт обратно к полному списку.
+  state.view = 'artists';
   state.search = '';
   state.searchAll = false;
   const input = $('#search-input');
@@ -372,18 +471,39 @@ function trackInPlaylist(track, name) {
   );
 }
 
-// Главная как в ВК: плитки плейлистов и музыканты. Музыканты считаются по
-// уникальным трекам, поэтому один исполнитель не появляется дважды.
+// Музыканты считаются по «Моей музыке», а не по всей библиотеке: иначе в
+// список попадали исполнители из чужих подборок, которых человек не слушает.
+// Отслеживаемые (как подписки в ВК) всегда идут первыми.
 function artistSummary() {
   const counts = new Map();
   for (const track of uniqueTracks()) {
+    if (track.inMyMusic === false) continue;
     const name = (track.artist || '').trim();
     if (!name) continue;
     counts.set(name, (counts.get(name) || 0) + 1);
   }
   return [...counts.entries()]
-    .map(([name, count]) => ({ name, count }))
-    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'ru'));
+    .map(([name, count]) => ({ name, count, followed: state.followed.has(name) }))
+    .sort((a, b) => Number(b.followed) - Number(a.followed)
+      || b.count - a.count
+      || a.name.localeCompare(b.name, 'ru'));
+}
+
+function saveFollowed() {
+  localStorage.setItem('followedArtists', JSON.stringify([...state.followed]));
+}
+
+function toggleFollowArtist(name) {
+  const artist = (name || '').trim();
+  if (!artist) return;
+  const following = !state.followed.has(artist);
+  if (following) state.followed.add(artist);
+  else state.followed.delete(artist);
+  saveFollowed();
+  render();
+  showToast(following
+    ? `«${artist}» теперь в «Моих музыкантах»`
+    : `«${artist}» больше не отслеживается`);
 }
 
 function renderHome() {
@@ -416,23 +536,33 @@ function renderHome() {
 }
 
 // Раздел «Музыканты»: полный список с фильтром. Сортировка по числу треков —
-// так сверху те, кого действительно слушаешь, а не «·» и «@ник».
+// так сверху те, кого действительно слушаешь, а не «·» и «@ник». Вкладка «Мои» —
+// только отслеживаемые, как подписки в ВК.
 function renderArtistsPage() {
   const page = $('#artists-page');
   if (!page) return;
-  const active = state.view === 'artists';
+  const active = state.view === 'artists' && !state.artist;
   page.hidden = !active;
   if (!active) return;
   const all = artistSummary();
+  const followed = all.filter((artist) => artist.followed);
+  const scoped = state.artistScope === 'followed' ? followed : all;
   const needle = searchKey(state.artistFilter);
-  const filtered = needle ? all.filter((artist) => searchKey(artist.name).includes(needle)) : all;
-  $('#artists-total').textContent = `${filtered.length} из ${all.length}`;
+  const filtered = needle ? scoped.filter((artist) => searchKey(artist.name).includes(needle)) : scoped;
+  $('#artists-total').textContent = `${filtered.length} из ${scoped.length}`;
+  document.querySelectorAll('[data-artist-scope]').forEach((button) => {
+    button.classList.toggle('active', button.dataset.artistScope === state.artistScope);
+  });
   $('#artist-list').innerHTML = filtered.map((artist) => `
-    <button class="artist-row" data-open-artist="${escapeHtml(artist.name)}">
+    <div class="artist-row ${artist.followed ? 'is-followed' : ''}" data-open-artist="${escapeHtml(artist.name)}">
       <span class="artist-row-name">${escapeHtml(artist.name)}</span>
       <span class="artist-row-count">${artist.count} ${pluralTracks(artist.count)}</span>
+      <button class="artist-follow ${artist.followed ? 'on' : ''}" data-follow-artist="${escapeHtml(artist.name)}" title="${artist.followed ? 'Не отслеживать' : 'Отслеживать'}">${artist.followed ? '★' : '☆'}</button>
       <span class="artist-row-go">›</span>
-    </button>`).join('') || '<div class="shelf-empty">Никого не нашлось</div>';
+    </div>`).join('')
+    || (state.artistScope === 'followed'
+      ? '<div class="shelf-empty">Вы пока ни за кем не следите. Нажмите ☆ у музыканта — он появится здесь.</div>'
+      : '<div class="shelf-empty">Никого не нашлось</div>');
 }
 
 // Аватар музыканта — обложка его трека; грузим не больше нескольких, чтобы
@@ -526,9 +656,10 @@ function artMarkup(track, className = 'mini-art', { editable = true } = {}) {
 
 function renderTracks(options = {}) {
   const home = isHome();
-  const artistsPage = state.view === 'artists';
-  const playlistsPage = state.view === 'playlists';
-  const listVisible = !home && !artistsPage && !playlistsPage;
+  const artistsPage = state.view === 'artists' && !state.artist;
+  const playlistsPage = state.view === 'playlists' && !state.playlist;
+  const settingsPage = state.view === 'settings';
+  const listVisible = !home && !artistsPage && !playlistsPage && !settingsPage;
   const toolbar = document.querySelector('.toolbar');
   const section = document.querySelector('.track-section');
   if (toolbar) toolbar.hidden = !listVisible;
@@ -667,12 +798,20 @@ function bindInfiniteTracks() {
   }, { passive: true });
 }
 
-function render(options = {}) { renderHome(); renderArtistsPage(); renderPlaylistsPage(); renderTracks(options); renderQueue(); syncNavState(); }
+function render(options = {}) {
+  renderHome();
+  renderArtistsPage();
+  renderPlaylistsPage();
+  renderSettings();
+  renderTracks(options);
+  renderQueue();
+  renderBreadcrumbs();
+  syncNavState();
+}
 
-// Подсветка навигации должна совпадать с тем, что на экране: плейлист и
-// музыкант открываются с главной, поэтому «Главная» остаётся подсвеченной.
+// Подсветка навигации должна совпадать с тем, что на экране: внутри раздела
+// «Музыканты» остаётся подсвеченным «Музыканты», внутри подборок — «Плейлисты».
 function syncNavState() {
-  const homeSections = isHome() || Boolean(state.playlist) || Boolean(state.artist);
   const localCount = uniqueTracks().filter((track) => track.notInVk).length;
   const localItem = document.querySelector('[data-view="notInVk"]');
   if (localItem) localItem.hidden = localCount === 0;
@@ -680,8 +819,14 @@ function syncNavState() {
   if (localCountNode) localCountNode.textContent = localCount ? String(localCount) : '';
   document.querySelectorAll('.nav-item').forEach((item) => {
     const view = item.dataset.view;
-    if (view === 'home') { item.classList.toggle('active', homeSections); return; }
-    item.classList.toggle('active', !state.playlist && !state.artist && view === state.view);
+    if (view === 'home') { item.classList.toggle('active', isHome()); return; }
+    if (view === 'artists') { item.classList.toggle('active', state.view === 'artists'); return; }
+    if (view === 'playlists') { item.classList.toggle('active', state.view === 'playlists'); return; }
+    if (view === 'myMusic' || view === 'recent' || view === 'notInVk') {
+      item.classList.toggle('active', !state.playlist && !state.artist && view === state.view);
+      return;
+    }
+    item.classList.toggle('active', view === state.view);
   });
 }
 
@@ -740,12 +885,53 @@ async function deleteTrack(id) {
     setCurrentArt(track, null);
     $('#toggle-play').textContent = '▶';
   }
-  await loadLibrary({ keepCount: true });
-  const note = $('#dedupe-note');
-  if (note) {
-    note.hidden = false;
-    note.textContent = `«${track.title}» убрано из библиотеки. Файл можно вернуть из «Восстановленных».`;
+  // Убираем ровно эту строку, без пересканирования папки. Иначе после каждого
+  // удаления список на мгновение очищался и рисовался заново — это и выглядело
+  // как «всё обновляется».
+  removeTrackLocally(track);
+  try {
+    const saved = JSON.parse(localStorage.getItem('lastTrack') || 'null');
+    if (!saved || saved.key === trackRef(track)) localStorage.removeItem('lastTrack');
+  } catch { /* испорченное значение не мешает */ }
+  showToast(`«${track.title}» убрано из библиотеки. Файл можно вернуть из «Восстановленных».`);
+}
+
+// Удаление одной записи из состояния: строка исчезает сразу, счётчики
+// пересчитываются на месте. Полное сканирование тут не нужно — файл уже
+// перенесён, а остальная библиотека не изменилась.
+function removeTrackLocally(track) {
+  const library = state.library;
+  if (!library || !track) return;
+  const key = track.key;
+  const sameFile = (item) => (track.filePath
+    ? item.filePath === track.filePath
+    : item.id === track.id);
+  library.tracks = (library.tracks || []).filter((item) => !sameFile(item));
+  const keyStillOnDisk = key ? library.tracks.some((item) => item.key === key) : false;
+  if (!keyStillOnDisk) {
+    library.uniqueTracks = (library.uniqueTracks || []).filter(
+      (item) => item.key !== key && item.id !== track.id,
+    );
   }
+  const unique = library.uniqueTracks || [];
+  for (const playlist of library.playlists || []) {
+    playlist.count = playlist.collection === 'myMusic'
+      ? unique.filter((item) => item.inMyMusic !== false).length
+      : unique.filter((item) => (item.playlists || []).includes(playlist.name)).length;
+  }
+  state.rendered = (state.rendered || []).filter(
+    (item) => item.id !== track.id && (!keyStillOnDisk || item.key !== key),
+  );
+  // Строку убираем из DOM с короткой анимацией: список и прокрутка остаются
+  // на месте, исчезает только удалённая запись.
+  const row = document.querySelector(`[data-track-id="${CSS.escape(String(track.id))}"]`);
+  if (row) {
+    row.classList.add('removing');
+    setTimeout(() => row.remove(), 170);
+  }
+  renderQueue();
+  updateHeader(visibleTracks());
+  syncNavState();
 }
 
 // Ссылка на трек для «истории». Идентификатор файла зависит от
@@ -1170,6 +1356,13 @@ function startTrack(track) {
   audio.play().catch(() => {});
   state.recent = [trackRef(track), ...state.recent.filter((recentRef) => recentRef !== trackRef(track))].slice(0, 30);
   localStorage.setItem('recentTracks', JSON.stringify(state.recent));
+  // Последний трек переживает перезапуск: при открытии плеер показывает его,
+  // а не пустое «Ничего не играет».
+  localStorage.setItem('lastTrack', JSON.stringify({
+    key: trackRef(track),
+    artist: track.artist,
+    title: track.title,
+  }));
   $('#current-title').textContent = track.title;
   $('#current-artist').textContent = track.artist;
   setCurrentArt(track, coverFor(track));
@@ -1178,6 +1371,24 @@ function startTrack(track) {
   // прокрутка и заново рисовались бы сотни строк.
   markPlayingRow();
   rebuildQueue();
+  queueCoverPrefetch([track]);
+}
+
+// Вернуть в центральную панель последний трек, но не включать его: человек
+// сам решит, продолжать ли. Кнопка ▶ запустит его с начала.
+function restoreLastTrack() {
+  if (state.current || !state.library) return;
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem('lastTrack') || 'null'); } catch { saved = null; }
+  if (!saved) return;
+  const track = (saved.key && findByRef(saved.key))
+    || uniqueTracks().find((item) => item.artist === saved.artist && item.title === saved.title);
+  if (!track) return;
+  state.current = track;
+  $('#current-title').textContent = track.title;
+  $('#current-artist').textContent = track.artist;
+  setCurrentArt(track, coverFor(track));
+  $('#toggle-play').textContent = '▶';
   queueCoverPrefetch([track]);
 }
 
@@ -1297,8 +1508,12 @@ async function loadLibrary(libraryPath, options = {}) {
   const keepScroll = options.keepMenu && scroller ? scroller.scrollTop : 0;
   try {
     state.library = await window.musicAPI.scanLibrary(libraryPath);
-    $('#library-path').textContent = state.library.root || 'Папка не выбрана';
+    const libraryPathLabel = state.library.root || 'Папка не выбрана';
+    $('#library-path').textContent = libraryPathLabel;
+    const settingsPath = $('#settings-library-path');
+    if (settingsPath) settingsPath.textContent = libraryPathLabel;
     migrateRefs();
+    restoreLastTrack();
     if (state.library.folderMissing) {
       // На главной пустые полки ничего не объясняют, а кнопка выбора папки
       // спрятана внизу слева. Первый запуск открываем на «Моей музыке», где
@@ -1362,21 +1577,32 @@ $('#artist-grid')?.addEventListener('click', (event) => {
   if (tile) openArtist(tile.dataset.openArtist);
 });
 $('#artist-list')?.addEventListener('click', (event) => {
+  const follow = event.target.closest('[data-follow-artist]');
+  if (follow) { event.stopPropagation(); toggleFollowArtist(follow.dataset.followArtist); return; }
   const row = event.target.closest('[data-open-artist]');
   if (row) openArtist(row.dataset.openArtist);
+});
+$('#artist-scope')?.addEventListener('click', (event) => {
+  const button = event.target.closest('[data-artist-scope]');
+  if (!button) return;
+  state.artistScope = button.dataset.artistScope;
+  renderArtistsPage();
+});
+$('#artist-follow')?.addEventListener('click', () => {
+  if (state.artist) toggleFollowArtist(state.artist);
+});
+$('#breadcrumbs')?.addEventListener('click', (event) => {
+  const crumb = event.target.closest('[data-crumb]');
+  if (crumb) goToCrumb(crumb.dataset.crumb);
 });
 $('#artists-more')?.addEventListener('click', () => {
   // Полный список музыкантов — отдельный раздел, а не разворот тысячи кружков
   // прямо на главной.
-  state.view = 'artists';
-  state.playlist = null;
-  state.artist = null;
-  state.search = '';
-  state.searchAll = false;
-  const input = $('#search-input');
-  if (input) input.value = '';
-  render();
-  document.querySelector('.content')?.scrollTo({ top: 0 });
+  state.artistScope = 'all';
+  state.artistFilter = '';
+  const filter = $('#artist-filter');
+  if (filter) filter.value = '';
+  goToCrumb('artists');
 });
 $('#artist-filter')?.addEventListener('input', (event) => {
   state.artistFilter = event.target.value;
@@ -1404,6 +1630,8 @@ $('#shuffle-all').addEventListener('click', () => { setShuffle(true); playCollec
 $('#shuffle-toggle').addEventListener('click', () => setShuffle(!state.shuffle));
 $('#toggle-play').addEventListener('click', () => {
   if (!state.current) return playCollection(visibleTracks());
+  // Восстановленный последний трек ещё не загружен в <audio>: запускаем его.
+  if (!audio.getAttribute('src')) { startTrack(state.current); return; }
   if (audio.paused) { applyGain(state.current); audio.play(); } else audio.pause();
 });
 $('#previous-track').addEventListener('click', () => nextTrack(-1));
@@ -1486,11 +1714,76 @@ $('#dedupe-tracks').addEventListener('click', async () => {
     button.disabled = false;
   }
 });
-function toggleTheme() {
-  document.body.classList.toggle('light');
-  localStorage.setItem('theme', document.body.classList.contains('light') ? 'light' : 'dark');
+// ---- Темы -----------------------------------------------------------------
+// Каждая тема — набор CSS-переменных в styles.css. Светлые дополнительно
+// получают класс light: на нём держатся правки для белых панелей.
+const THEMES = [
+  { id: 'dark', name: 'Тёмная', light: false, color: '#0c0f15', accent: '#5b8cff' },
+  { id: 'light', name: 'Светлая', light: true, color: '#edf1f7', accent: '#3a63c4' },
+  { id: 'midnight', name: 'Полночь', light: false, color: '#060b16', accent: '#29a9ff' },
+  { id: 'emerald', name: 'Изумруд', light: false, color: '#08110f', accent: '#22c08a' },
+  { id: 'sunset', name: 'Закат', light: false, color: '#140e0b', accent: '#ff7a45' },
+  { id: 'violet', name: 'Неон', light: false, color: '#0e0918', accent: '#b26bff' },
+  { id: 'sepia', name: 'Сепия', light: true, color: '#f3ede1', accent: '#a86a2c' },
+  { id: 'rose', name: 'Розовая', light: true, color: '#fbeef2', accent: '#d94a7c' },
+];
+
+function themeInfo(id) {
+  return THEMES.find((theme) => theme.id === id) || THEMES[0];
 }
+
+function applyTheme(id, { persist = true } = {}) {
+  const theme = themeInfo(id);
+  state.theme = theme.id;
+  document.body.dataset.theme = theme.id;
+  document.body.classList.toggle('light', theme.light);
+  if (persist) localStorage.setItem('theme', theme.id);
+  const button = $('#theme-toggle');
+  if (button) {
+    button.title = `Тема: ${theme.name}. Нажмите, чтобы сменить`;
+    button.textContent = theme.light ? '☾' : '☼';
+  }
+  const mini = $('#mini-theme');
+  if (mini) {
+    mini.title = `Тема: ${theme.name}`;
+    mini.textContent = theme.light ? '☾' : '☼';
+  }
+  renderThemeGrid();
+}
+
+// Кнопка в шапке перебирает темы по кругу, чтобы не открывать настройки ради
+// одного клика.
+function cycleTheme() {
+  const index = THEMES.findIndex((theme) => theme.id === state.theme);
+  applyTheme(THEMES[(index + 1) % THEMES.length].id);
+}
+
+function renderThemeGrid() {
+  const grid = $('#theme-grid');
+  if (!grid) return;
+  const current = state.theme;
+  grid.innerHTML = THEMES.map((theme) => `
+    <button class="theme-swatch ${theme.id === current ? 'active' : ''}" data-theme-id="${theme.id}" title="${escapeHtml(theme.name)}">
+      <span class="theme-dot" style="background:${theme.color};box-shadow:inset 0 0 0 7px ${theme.accent}"></span>
+      <span>${escapeHtml(theme.name)}</span>
+    </button>`).join('');
+}
+
+function toggleTheme() { cycleTheme(); }
+
+// ---- Всплывающая подсказка ------------------------------------------------
+let toastTimer = null;
+function showToast(text) {
+  const toast = $('#toast');
+  if (!toast) return;
+  $('#toast-text').textContent = text;
+  toast.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { toast.hidden = true; }, 4200);
+}
+
 $('#theme-toggle').addEventListener('click', toggleTheme);
+$('#toast-close')?.addEventListener('click', () => { $('#toast').hidden = true; });
 $('#normalize-toggle')?.addEventListener('click', () => {
   state.normalize = !state.normalize;
   localStorage.setItem('normalizeLoudness', state.normalize ? '1' : '0');
@@ -1522,7 +1815,11 @@ $('#volume').addEventListener('input', (event) => {
 });
 $('#volume').value = localStorage.getItem('volume') || '0.8';
 audio.volume = Number($('#volume').value);
-if (localStorage.getItem('theme') === 'light') document.body.classList.add('light');
+applyTheme(state.theme, { persist: false });
+$('#theme-grid')?.addEventListener('click', (event) => {
+  const swatch = event.target.closest('[data-theme-id]');
+  if (swatch) applyTheme(swatch.dataset.themeId);
+});
 setShuffle(state.shuffle, { silent: true });
 
 let updateState = { state: 'idle', version: null, percent: 0, hasToken: false };

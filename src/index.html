@@ -25,43 +25,17 @@
         <button class="nav-item" data-view="recent"><span class="nav-icon">◷</span>Недавно слушали</button>
         <button class="nav-item" data-view="playlists"><span class="nav-icon">☰</span>Плейлисты</button>
         <button class="nav-item" data-view="notInVk" hidden><span class="nav-icon">⇄</span>Не в ВК<span class="nav-count" id="not-in-vk-count"></span></button>
+        <button class="nav-item nav-settings" data-view="settings"><span class="nav-icon">⚙</span>Настройки</button>
       </nav>
 
       <div class="sidebar-footer">
-        <button class="settings-button" id="refresh-library" title="Перечитать папку с музыкой"><span>↻</span>Обновить библиотеку</button>
-        <button class="settings-button" id="choose-folder"><span>⚙</span>Выбрать папку</button>
-        <button class="settings-button" id="dedupe-tracks" title="Один трек — одна копия на диске"><span>⧉</span>Убрать дубликаты</button>
-        <button class="settings-button" id="normalize-toggle" title="Громкость выровнена"><span>≡</span>Одинаковая громкость</button>
         <div class="library-path" id="library-path">Загрузка библиотеки…</div>
-        <div class="library-path dedupe-note" id="dedupe-note" hidden></div>
-        <div class="update-card" id="vk-card">
-          <div class="update-row">
-            <span>VK</span>
-            <span class="vk-state-row"><span id="vk-state">Не подключён</span><button class="icon-button vk-gear" id="vk-connect" title="Токен ВК">⚙</button></span>
-          </div>
-          <div class="vk-meta" id="vk-meta">Добавляйте треки в «Мою музыку» ВК — плеер подхватит их сам.</div>
-          <button class="primary-button update-btn vk-primary" id="vk-sync">Подключить ВК</button>
-          <div class="update-progress" id="vk-progress" hidden><div class="update-progress-bar" id="vk-progress-bar"></div></div>
-        </div>
-
-        <div class="update-card" id="update-card">
-          <div class="update-row">
-            <span id="app-version">v…</span>
-            <span class="vk-state-row"><span class="update-badge" id="update-badge"></span><button class="icon-button vk-gear" id="update-settings" title="Токен GitHub">⚙</button></span>
-          </div>
-          <div class="vk-meta" id="update-state">Обновления: не проверялись</div>
-          <div class="update-actions">
-            <button class="secondary-button update-btn" id="update-check">Проверить</button>
-            <button class="primary-button update-btn" id="update-action" hidden>Скачать</button>
-          </div>
-          <div class="update-progress" id="update-progress" hidden><div class="update-progress-bar" id="update-progress-bar"></div></div>
-        </div>
       </div>
     </aside>
 
     <main class="content">
       <header class="topbar">
-        <div class="breadcrumbs"><span>Музыка</span><b>/</b><strong id="current-section">Моя музыка</strong></div>
+        <div class="breadcrumbs" id="breadcrumbs"><span>Музыка</span><b>/</b><strong id="current-section">Моя музыка</strong></div>
         <label class="search-box">
           <span>⌕</span>
           <input id="search-input" type="search" placeholder="Поиск по исполнителю или треку" autocomplete="off">
@@ -82,6 +56,7 @@
           <button class="secondary-button" id="shuffle-all">⤨ Перемешать</button>
           <button class="secondary-button" id="playlist-edit" title="Переименовать или удалить плейлист" hidden>✎ Изменить</button>
           <button class="secondary-button" id="playlist-add" title="Добавить треки в этот плейлист" hidden>＋ Добавить треки</button>
+          <button class="secondary-button" id="artist-follow" title="Следить за новыми треками музыканта" hidden>☆ Отслеживать</button>
         </div>
       </section>
 
@@ -102,6 +77,10 @@
       <section class="artists-page" id="artists-page" hidden>
         <div class="artist-list-head">
           <h2>Все музыканты <span id="artists-total"></span></h2>
+          <div class="artist-scope" id="artist-scope">
+            <button data-artist-scope="all" class="active">Все</button>
+            <button data-artist-scope="followed">Мои</button>
+          </div>
           <label class="search-box artist-search">
             <span>⌕</span>
             <input id="artist-filter" type="search" placeholder="Найти музыканта" autocomplete="off">
@@ -116,6 +95,58 @@
           <button class="text-button" id="playlist-create-page" title="Создать свой плейлист">＋ Новый плейлист</button>
         </div>
         <div class="playlist-grid wide" id="playlists-page-grid"></div>
+      </section>
+
+      <section class="settings-page" id="settings-page" hidden>
+        <div class="settings-grid">
+          <div class="settings-card">
+            <h2>Библиотека</h2>
+            <p class="settings-hint">Папка с музыкой и обслуживание коллекции. Здесь ничего не удаляется без спроса.</p>
+            <div class="settings-path" id="settings-library-path">Загрузка библиотеки…</div>
+            <div class="settings-actions">
+              <button class="secondary-button" id="refresh-library" title="Перечитать папку с музыкой">↻ Обновить библиотеку</button>
+              <button class="secondary-button" id="choose-folder" title="Выбрать другую папку с музыкой">⚙ Выбрать папку</button>
+              <button class="secondary-button" id="dedupe-tracks" title="Один трек — одна копия на диске">⧉ Убрать дубликаты</button>
+              <button class="secondary-button" id="normalize-toggle" title="Громкость выровнена">≡ Одинаковая громкость</button>
+            </div>
+            <div class="library-path dedupe-note" id="dedupe-note" hidden></div>
+          </div>
+
+          <div class="settings-card">
+            <h2>Тема оформления</h2>
+            <p class="settings-hint">Выберите, как выглядит плеер. Кнопка ☼ в шапке тоже переключает темы по кругу.</p>
+            <div class="theme-grid" id="theme-grid"></div>
+          </div>
+
+          <div class="settings-card">
+            <h2>ВКонтакте</h2>
+            <div class="update-card flat" id="vk-card">
+              <div class="update-row">
+                <span>VK</span>
+                <span class="vk-state-row"><span id="vk-state">Не подключён</span><button class="icon-button vk-gear" id="vk-connect" title="Токен ВК">⚙</button></span>
+              </div>
+              <div class="vk-meta" id="vk-meta">Добавляйте треки в «Мою музыку» ВК — плеер подхватит их сам.</div>
+              <button class="primary-button update-btn vk-primary" id="vk-sync">Подключить ВК</button>
+              <div class="update-progress" id="vk-progress" hidden><div class="update-progress-bar" id="vk-progress-bar"></div></div>
+            </div>
+          </div>
+
+          <div class="settings-card">
+            <h2>Обновления</h2>
+            <div class="update-card flat" id="update-card">
+              <div class="update-row">
+                <span id="app-version">v…</span>
+                <span class="vk-state-row"><span class="update-badge" id="update-badge"></span><button class="icon-button vk-gear" id="update-settings" title="Токен GitHub">⚙</button></span>
+              </div>
+              <div class="vk-meta" id="update-state">Обновления: не проверялись</div>
+              <div class="update-actions">
+                <button class="secondary-button update-btn" id="update-check">Проверить</button>
+                <button class="primary-button update-btn" id="update-action" hidden>Скачать</button>
+              </div>
+              <div class="update-progress" id="update-progress" hidden><div class="update-progress-bar" id="update-progress-bar"></div></div>
+            </div>
+          </div>
+        </div>
       </section>
 
       <section class="toolbar">
@@ -294,6 +325,8 @@
     </div>
     <div class="menu-status" id="cover-menu-status"></div>
   </div>
+
+  <div class="toast" id="toast" hidden><span id="toast-text"></span><button class="toast-close" id="toast-close" title="Закрыть">×</button></div>
 
   <script src="error-trap.js"></script>
   <script src="renderer.js"></script>
