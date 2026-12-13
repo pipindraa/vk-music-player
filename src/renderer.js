@@ -1330,6 +1330,9 @@ function playTrackById(id, source = visibleTracks()) {
 // паузу, а не перематывать в начало: на кнопке для этого и стоит «❚❚».
 function playOrToggle(id, source = visibleTracks()) {
   if (state.current?.id === id) {
+    // Восстановленный при запуске трек ещё не загружен в <audio>: обычный
+    // play() тут молчит, поэтому сначала подставляем файл.
+    if (!audio.getAttribute('src')) { startTrack(state.current); return; }
     if (audio.paused) { applyGain(state.current); audio.play().catch(() => {}); }
     else audio.pause();
     return;
