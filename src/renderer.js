@@ -33,6 +33,11 @@ const state = {
   contextShuffled: false,
   shuffle: localStorage.getItem('shuffle') === '1',
   recent: JSON.parse(localStorage.getItem('recentTracks') || '[]'),
+  // Период для «Вашего топа» на главной: неделя, месяц или всё время.
+  playRange: localStorage.getItem('playRange') || 'week',
+  // Списки, по которым листать, если трек запустили с главной.
+  homeTop: [],
+  homeRecent: [],
   appVersion: null,
   covers: new Map(),
   coverQueue: [],
@@ -206,6 +211,89 @@ function pluralBy(count, one, few, many) {
   return many;
 }
 
+// ---- Статистика прослушиваний ---------------------------------------------
+//
+// Топ «за неделю» нельзя посчитать задним числом: в истории остаются только
+// последние треки без дат. Поэтому каждый запуск трека отмечается здесь —
+// по дням. Полгода истории достаточно для топа, а localStorage не растёт
+// бесконечно: старые дни тихо забываются.
+const PLAY_LOG_KEY = 'playLogV1';
+const PLAY_LOG_DAYS = 180;
+
+function readPlayLog() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(PLAY_LOG_KEY) || 'null');
+    if (!raw || typeof raw !== 'object') return { days: {}, totals: {} };
+    return {
+      days: raw.days && typeof raw.days === 'object' ? raw.days : {},
+      totals: raw.totals && typeof raw.totals === 'object' ? raw.totals : {},
+    };
+  } catch {
+    return { days: {}, totals: {} };
+  }
+}
+
+function savePlayLog(log) {
+  try {
+    localStorage.setItem(PLAY_LOG_KEY, JSON.stringify(log));
+  } catch { /* переполненное хранилище не должно ломать плеер */ }
+}
+
+function dayStamp(offsetDays = 0) {
+  const date = new Date();
+  date.setDate(date.getDate() - offsetDays);
+  return date.toISOString().slice(0, 10);
+}
+
+function logPlay(track) {
+  const key = track?.key;
+  if (!key || key === '\u0000') return;
+  const log = readPlayLog();
+  const today = dayStamp();
+  const bucket = log.days[today] || (log.days[today] = {});
+  bucket[key] = (bucket[key] || 0) + 1;
+  log.totals[key] = (log.totals[key] || 0) + 1;
+  const days = Object.keys(log.days).sort();
+  while (days.length > PLAY_LOG_DAYS) delete log.days[days.shift()];
+  savePlayLog(log);
+}
+
+function playCounts(range) {
+  const log = readPlayLog();
+  const counts = new Map();
+  if (range === 'all') {
+    for (const [key, count] of Object.entries(log.totals)) counts.set(key, Number(count) || 0);
+    return counts;
+  }
+  const from = dayStamp(range === 'month' ? 29 : 6);
+  for (const [day, bucket] of Object.entries(log.days)) {
+    if (day < from) continue;
+    for (const [key, count] of Object.entries(bucket)) {
+      counts.set(key, (counts.get(key) || 0) + (Number(count) || 0));
+    }
+  }
+  return counts;
+}
+
+function rangeLabel(range) {
+  if (range === 'month') return 'за месяц';
+  if (range === 'all') return 'за всё время';
+  return 'за неделю';
+}
+
+function playsList(range) {
+  const counts = playCounts(range);
+  const index = new Map();
+  for (const track of uniqueTracks()) {
+    if (!index.has(track.key)) index.set(track.key, track);
+  }
+  return [...counts.entries()]
+    .map(([key, count]) => ({ track: index.get(key), count }))
+    .filter((item) => item.track)
+    .sort((a, b) => b.count - a.count
+      || `${a.track.artist} ${a.track.title}`.localeCompare(`${b.track.artist} ${b.track.title}`, 'ru'));
+}
+
 function sectionTitle() {
   if (state.playlist) return state.playlist;
   if (state.artist) return state.artist;
@@ -294,9 +382,9 @@ function updateHeader(tracks) {
   if (home && state.library) {
     const playlists = realPlaylists().length;
     const artists = artistSummary().length;
-    const total = state.library.tracks?.length || 0;
-    $('#hero-subtitle').textContent = total
-      ? `${playlists} ${pluralBy(playlists, 'подборка', 'подборки', 'подборок')} · ${artists} ${pluralBy(artists, 'музыкант', 'музыканта', 'музыкантов')}`
+    const mine = uniqueTracks().filter((track) => track.inMyMusic !== false).length;
+    $('#hero-subtitle').textContent = mine
+      ? `${mine} ${pluralTracks(mine)} · ${artists} ${pluralBy(artists, 'музыкант', 'музыканта', 'музыкантов')} · ${playlists} ${pluralBy(playlists, 'подборка', 'подборки', 'подборок')}`
       : 'В выбранной папке пока нет музыки';
     if (eyebrow) eyebrow.textContent = 'ВАША БИБЛИОТЕКА';
     // Сортировка относится к списку треков, на главной его нет.
@@ -512,6 +600,11 @@ function renderHome() {
   home.hidden = !isHome();
   if (!isHome()) return;
 
+  renderHomeStats();
+  renderHomeTop();
+  renderHomeTopArtists();
+  renderHomeRecent();
+
   const grid = $('#playlist-grid');
   grid.innerHTML = realPlaylists().map((playlist) => `
     <button class="playlist-tile" data-open-playlist="${escapeHtml(playlist.name)}">
@@ -535,6 +628,117 @@ function renderHome() {
   queuePlaylistCovers();
 }
 
+// Верхняя полоса главной: четыре числа о коллекции. Они всегда есть, даже
+// когда слушать ещё нечего, — экран не выглядит пустым.
+function renderHomeStats() {
+  const strip = $('#home-stats');
+  if (!strip) return;
+  const tracks = uniqueTracks().filter((track) => track.inMyMusic !== false);
+  const artists = artistSummary().length;
+  const playlists = realPlaylists().length;
+  const bytes = (state.library?.tracks || []).reduce((sum, track) => sum + (Number(track.size) || 0), 0);
+  const gigabytes = bytes > 0 ? (bytes / 1024 ** 3).toFixed(1).replace('.', ',') : '0';
+  strip.innerHTML = `
+    <div class="stat-card"><span class="stat-value">${tracks.length}</span><span class="stat-label">${pluralTracks(tracks.length)} в «Моей музыке»</span></div>
+    <div class="stat-card"><span class="stat-value">${artists}</span><span class="stat-label">${pluralBy(artists, 'музыкант', 'музыканта', 'музыкантов')}</span></div>
+    <div class="stat-card"><span class="stat-value">${playlists}</span><span class="stat-label">${pluralBy(playlists, 'подборка', 'подборки', 'подборок')}</span></div>
+    <div class="stat-card"><span class="stat-value">${gigabytes} ГБ</span><span class="stat-label">музыки на диске</span></div>`;
+}
+
+// «Ваш топ» — по прослушиваниям за выбранный период. Пока данных нет,
+// вместо пустой таблицы показываем, что нужно сделать.
+function renderHomeTop() {
+  const list = $('#top-tracks');
+  if (!list) return;
+  const range = state.playRange;
+  document.querySelectorAll('[data-play-range]').forEach((button) => {
+    button.classList.toggle('active', button.dataset.playRange === range);
+  });
+  const plays = playsList(range);
+  const total = plays.reduce((sum, item) => sum + item.count, 0);
+  const note = $('#top-note');
+  if (note) {
+    note.textContent = total
+      ? `${total} ${pluralBy(total, 'прослушивание', 'прослушивания', 'прослушиваний')} ${rangeLabel(range)}`
+      : `пока пусто ${rangeLabel(range)}`;
+  }
+  state.homeTop = plays.slice(0, 5).map((item) => item.track);
+  if (!plays.length) {
+    list.innerHTML = `
+      <div class="home-empty">
+        <strong>Здесь появится ваш топ</strong>
+        <span>Включите пару треков — и плеер покажет, что вы слушаете чаще всего ${rangeLabel(range)}.</span>
+        <button class="secondary-button" data-home-play-all>▶ Включить музыку</button>
+      </div>`;
+    return;
+  }
+  list.innerHTML = plays.slice(0, 5).map(({ track, count }, index) => `
+    <button class="top-track" data-home-track="${track.id}" data-track-id="${track.id}">
+      <span class="top-rank">${index + 1}</span>
+      ${artMarkup(track, 'mini-art top-art', { editable: false })}
+      <span class="top-text"><strong>${escapeHtml(track.title)}</strong><span>${escapeHtml(track.artist)}</span></span>
+      <span class="top-count">${count}</span>
+    </button>`).join('');
+  queueCoverPrefetch(plays.slice(0, 5).map((item) => item.track));
+}
+
+// Соседняя карточка: те же прослушивания, но по музыкантам. Если слушать
+// ещё не начали — показываем размер коллекции, чтобы блок не пустовал.
+function renderHomeTopArtists() {
+  const list = $('#top-artists');
+  if (!list) return;
+  const plays = playsList(state.playRange);
+  const note = $('#top-artists-note');
+  let items = [];
+  let byPlays = false;
+  if (plays.length) {
+    byPlays = true;
+    const counts = new Map();
+    for (const { track, count } of plays) {
+      counts.set(track.artist, (counts.get(track.artist) || 0) + count);
+    }
+    items = [...counts.entries()].map(([name, count]) => ({ name, count }));
+  } else {
+    items = artistSummary().slice(0, 6).map((artist) => ({ name: artist.name, count: artist.count }));
+  }
+  items.sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'ru'));
+  items = items.slice(0, 6);
+  if (note) note.textContent = byPlays ? `по прослушиваниям ${rangeLabel(state.playRange)}` : 'по размеру коллекции';
+  if (!items.length) {
+    list.innerHTML = '<div class="home-empty"><span>Музыкантов пока нет</span></div>';
+    return;
+  }
+  const max = Math.max(...items.map((item) => item.count), 1);
+  list.innerHTML = items.map((item) => `
+    <button class="bar-row" data-open-artist="${escapeHtml(item.name)}">
+      <span class="bar-name">${escapeHtml(item.name)}</span>
+      <span class="bar-count">${item.count}</span>
+      <span class="bar-track"><span class="bar-fill" style="width:${Math.max(6, Math.round(item.count / max * 100))}%"></span></span>
+    </button>`).join('');
+}
+
+// Полка «Недавно слушали»: последние треки из истории, с обложками.
+function renderHomeRecent() {
+  const block = $('#recent-block');
+  const shelf = $('#recent-shelf');
+  if (!block || !shelf) return;
+  const tracks = state.recent.map((ref) => findByRef(ref)).filter(Boolean).slice(0, 12);
+  state.homeRecent = tracks;
+  block.hidden = !tracks.length;
+  if (!tracks.length) {
+    shelf.innerHTML = '';
+    return;
+  }
+  shelf.innerHTML = tracks.map((track) => `
+    <button class="recent-card" data-home-track="${track.id}" data-track-id="${track.id}">
+      ${artMarkup(track, 'mini-art recent-art', { editable: false })}
+      <span class="tile-name">${escapeHtml(track.title)}</span>
+      <span class="tile-count">${escapeHtml(track.artist)}</span>
+    </button>`).join('');
+  queueCoverPrefetch(tracks);
+}
+
+
 // Раздел «Музыканты»: полный список с фильтром. Сортировка по числу треков —
 // так сверху те, кого действительно слушаешь, а не «·» и «@ник». Вкладка «Мои» —
 // только отслеживаемые, как подписки в ВК.
@@ -554,16 +758,42 @@ function renderArtistsPage() {
     button.classList.toggle('active', button.dataset.artistScope === state.artistScope);
   });
   $('#artist-list').innerHTML = filtered.map((artist) => `
-    <div class="artist-row ${artist.followed ? 'is-followed' : ''}" data-open-artist="${escapeHtml(artist.name)}">
-      <span class="artist-row-name">${escapeHtml(artist.name)}</span>
-      <span class="artist-row-count">${artist.count} ${pluralTracks(artist.count)}</span>
-      <button class="artist-follow ${artist.followed ? 'on' : ''}" data-follow-artist="${escapeHtml(artist.name)}" title="${artist.followed ? 'Не отслеживать' : 'Отслеживать'}">${artist.followed ? '★' : '☆'}</button>
-      <span class="artist-row-go">›</span>
+    <div class="artist-tile artist-card ${artist.followed ? 'is-followed' : ''}" data-open-artist="${escapeHtml(artist.name)}" data-cover-artist="${escapeHtml(artist.name)}">
+      <span class="artist-art-wrap">
+        ${artistCoverMarkup(artist.name)}
+        <button class="artist-follow ${artist.followed ? 'on' : ''}" data-follow-artist="${escapeHtml(artist.name)}" title="${artist.followed ? 'Не отслеживать' : 'Отслеживать'}">${artist.followed ? '★' : '☆'}</button>
+      </span>
+      <span class="tile-name">${escapeHtml(artist.name)}</span>
+      <span class="tile-count">${artist.count} ${pluralTracks(artist.count)}</span>
     </div>`).join('')
     || (state.artistScope === 'followed'
       ? '<div class="shelf-empty">Вы пока ни за кем не следите. Нажмите ☆ у музыканта — он появится здесь.</div>'
       : '<div class="shelf-empty">Никого не нашлось</div>');
+  // Первые кружки грузим сразу, остальные — когда до них долистают: иначе
+  // открытие «Музыкантов» отправляло бы сотни запросов за обложками.
+  queueArtistCovers(filtered.slice(0, 24));
+  requestAnimationFrame(loadVisibleArtistCovers);
 }
+
+// Ленивая подгрузка аватаров на странице музыкантов: просим обложки только
+// для тех кружков, что сейчас в видимой части. Так прокрутка длинного списка
+// не превращается в лавину сетевых запросов.
+function loadVisibleArtistCovers() {
+  if (state.view !== 'artists' || state.artist) return;
+  const root = document.querySelector('.content');
+  if (!root) return;
+  const bounds = root.getBoundingClientRect();
+  const names = [];
+  for (const tile of document.querySelectorAll('#artist-list [data-cover-artist]')) {
+    const box = tile.getBoundingClientRect();
+    if (box.bottom < bounds.top - 200 || box.top > bounds.bottom + 200) continue;
+    const key = `artist\u0000${tile.dataset.coverArtist}`;
+    if (state.covers.has(key) || state.coverMisses?.has(key)) continue;
+    names.push({ name: tile.dataset.coverArtist });
+  }
+  if (names.length) queueArtistCovers(names);
+}
+
 
 // Аватар музыканта — обложка его трека; грузим не больше нескольких, чтобы
 // главная не начинала качать сотни картинок при открытии.
@@ -1359,6 +1589,7 @@ function startTrack(track) {
   audio.play().catch(() => {});
   state.recent = [trackRef(track), ...state.recent.filter((recentRef) => recentRef !== trackRef(track))].slice(0, 30);
   localStorage.setItem('recentTracks', JSON.stringify(state.recent));
+  logPlay(track);
   // Последний трек переживает перезапуск: при открытии плеер показывает его,
   // а не пустое «Ничего не играет».
   localStorage.setItem('lastTrack', JSON.stringify({
@@ -1585,6 +1816,38 @@ $('#artist-list')?.addEventListener('click', (event) => {
   const row = event.target.closest('[data-open-artist]');
   if (row) openArtist(row.dataset.openArtist);
 });
+$('#top-tracks')?.addEventListener('click', (event) => {
+  const all = event.target.closest('[data-home-play-all]');
+  if (all) {
+    playCollection(uniqueTracks().filter((track) => track.inMyMusic !== false));
+    return;
+  }
+  const button = event.target.closest('[data-home-track]');
+  if (button) playTrackById(button.dataset.homeTrack, state.homeTop);
+});
+$('#top-artists')?.addEventListener('click', (event) => {
+  const button = event.target.closest('[data-open-artist]');
+  if (button) openArtist(button.dataset.openArtist);
+});
+$('#recent-shelf')?.addEventListener('click', (event) => {
+  const button = event.target.closest('[data-home-track]');
+  if (button) playTrackById(button.dataset.homeTrack, state.homeRecent);
+});
+$('#top-range')?.addEventListener('click', (event) => {
+  const button = event.target.closest('[data-play-range]');
+  if (!button) return;
+  state.playRange = button.dataset.playRange;
+  localStorage.setItem('playRange', state.playRange);
+  renderHome();
+});
+$('#recent-more')?.addEventListener('click', () => {
+  state.view = 'recent';
+  state.playlist = null;
+  state.artist = null;
+  state.search = '';
+  state.searchAll = false;
+  render();
+});
 $('#artist-scope')?.addEventListener('click', (event) => {
   const button = event.target.closest('[data-artist-scope]');
   if (!button) return;
@@ -1611,6 +1874,16 @@ $('#artist-filter')?.addEventListener('input', (event) => {
   state.artistFilter = event.target.value;
   renderArtistsPage();
 });
+// Прокрутка «Музыкантов» подгружает аватары следующего ряда.
+let artistCoversTimer = null;
+document.querySelector('.content')?.addEventListener('scroll', () => {
+  if (state.view !== 'artists' || state.artist) return;
+  if (artistCoversTimer) return;
+  artistCoversTimer = setTimeout(() => {
+    artistCoversTimer = null;
+    loadVisibleArtistCovers();
+  }, 220);
+}, { passive: true });
 $('#playlist-create-page')?.addEventListener('click', createPlaylistPrompt);
 // Поиск с главной ищет по всей библиотеке и показывает результаты списком.
 // Условие считается по разделу, а не через isHome(): isHome() уже учитывает

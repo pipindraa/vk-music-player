@@ -61,6 +61,42 @@
       </section>
 
       <section class="home" id="home-sections" hidden>
+        <div class="stats-strip" id="home-stats"></div>
+
+        <div class="home-columns">
+          <section class="home-card">
+            <div class="card-head">
+              <div class="card-copy">
+                <h2>Ваш топ</h2>
+                <span class="card-note" id="top-note"></span>
+              </div>
+              <div class="range-tabs" id="top-range">
+                <button data-play-range="week" class="active">Неделя</button>
+                <button data-play-range="month">Месяц</button>
+                <button data-play-range="all">Всё время</button>
+              </div>
+            </div>
+            <div class="top-list" id="top-tracks"></div>
+          </section>
+          <section class="home-card">
+            <div class="card-head">
+              <div class="card-copy">
+                <h2>Топ музыкантов</h2>
+                <span class="card-note" id="top-artists-note"></span>
+              </div>
+            </div>
+            <div class="bar-list" id="top-artists"></div>
+          </section>
+        </div>
+
+        <div id="recent-block" hidden>
+          <div class="shelf-head">
+            <h2>Недавно слушали</h2>
+            <button class="text-button" id="recent-more">Смотреть все</button>
+          </div>
+          <div class="recent-shelf" id="recent-shelf"></div>
+        </div>
+
         <div class="shelf-head">
           <h2>Плейлисты</h2>
           <button class="text-button" id="playlist-create" title="Создать свой плейлист">＋ Новый плейлист</button>
