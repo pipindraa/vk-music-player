@@ -350,8 +350,8 @@ body.mini.queue-open .queue-list { max-height:236px; }
 .cover-menu .menu-check { width: 18px; font-size: 12px; }
 
 /* ---- Темы оформления ----------------------------------------------------- */
-/* Пять тёмных и две светлые. Светлые получают класс light: на нём держатся
-   готовые правки для белых панелей (поля, кнопки, меню). */
+/* Каждая тема — набор CSS-переменных. Светлые получают класс light: на нём
+   держатся готовые правки для белых панелей (поля, кнопки, меню). */
 :root, body[data-theme="dark"] {
   color-scheme: dark;
   --bg:#0c0f15; --panel:#141923; --panel-2:#1b2230; --panel-3:#242d3e;
@@ -424,6 +424,60 @@ body[data-theme="rose"] {
   --pill-bg:#f7dbe6; --pill-text:#a02a58;
   --soft-button:rgba(200,60,110,.09); --soft-button-hover:rgba(200,60,110,.15);
 }
+body[data-theme="ocean"] {
+  color-scheme:dark;
+  --bg:#04141b; --panel:#08222d; --panel-2:#0b2e3b; --panel-3:#11404f;
+  --text:#e6f9fd; --muted:#78a6b1; --muted-2:#55808c;
+  --accent:#22c3d6; --accent-2:#76e2ee;
+  --line:rgba(120,220,240,.12); --shadow:0 22px 60px rgba(0,14,22,.5);
+  --pill-bg:#0e3a47; --pill-text:#c9f4fb;
+  --soft-button:rgba(90,220,240,.1); --soft-button-hover:rgba(90,220,240,.18);
+}
+body[data-theme="graphite"] {
+  color-scheme:dark;
+  --bg:#101215; --panel:#181b20; --panel-2:#202429; --panel-3:#2a2f36;
+  --text:#eef1f5; --muted:#98a1ad; --muted-2:#737d8a;
+  --accent:#96a9c6; --accent-2:#c3d1e4;
+  --line:rgba(255,255,255,.08); --shadow:0 22px 60px rgba(0,0,0,.4);
+  --pill-bg:#2b3240; --pill-text:#dbe4f1;
+  --soft-button:rgba(255,255,255,.06); --soft-button-hover:rgba(255,255,255,.11);
+}
+body[data-theme="cherry"] {
+  color-scheme:dark;
+  --bg:#17070d; --panel:#240d16; --panel-2:#2f1220; --panel-3:#3f1829;
+  --text:#ffeef3; --muted:#c08c9d; --muted-2:#956474;
+  --accent:#ff4d6d; --accent-2:#ff92a8;
+  --line:rgba(255,140,165,.13); --shadow:0 22px 60px rgba(30,0,10,.5);
+  --pill-bg:#45182a; --pill-text:#ffd9e2;
+  --soft-button:rgba(255,110,140,.1); --soft-button-hover:rgba(255,110,140,.17);
+}
+body[data-theme="mint"] {
+  color-scheme:light;
+  --bg:#e9f7f1; --panel:#fff; --panel-2:#f1faf6; --panel-3:#dcefe7;
+  --text:#12302a; --muted:#5d8a7c; --muted-2:#86a99d;
+  --accent:#1f9d75; --accent-2:#177e5e;
+  --line:rgba(20,90,70,.12); --shadow:0 22px 60px rgba(20,80,60,.12);
+  --pill-bg:#d6f0e5; --pill-text:#146c52;
+  --soft-button:rgba(30,140,105,.08); --soft-button-hover:rgba(30,140,105,.15);
+}
+body[data-theme="lavender"] {
+  color-scheme:light;
+  --bg:#f2eefc; --panel:#fff; --panel-2:#f7f4fe; --panel-3:#e8e1f8;
+  --text:#241a3d; --muted:#6f6588; --muted-2:#9c93b3;
+  --accent:#7b5cd6; --accent-2:#6547bd;
+  --line:rgba(80,60,150,.13); --shadow:0 22px 60px rgba(70,50,140,.13);
+  --pill-bg:#e7defb; --pill-text:#553a9f;
+  --soft-button:rgba(110,80,200,.08); --soft-button-hover:rgba(110,80,200,.15);
+}
+body[data-theme="peach"] {
+  color-scheme:light;
+  --bg:#fff1e8; --panel:#fffaf6; --panel-2:#fdf3ec; --panel-3:#f6e2d4;
+  --text:#38241a; --muted:#91705f; --muted-2:#b39484;
+  --accent:#e2663a; --accent-2:#c4512b;
+  --line:rgba(190,100,60,.13); --shadow:0 22px 60px rgba(150,80,40,.13);
+  --pill-bg:#fbe0d1; --pill-text:#a8441d;
+  --soft-button:rgba(200,100,60,.08); --soft-button-hover:rgba(200,100,60,.15);
+}
 /* Общие элементы, которые раньше были жёстко тёмными. */
 body .nav-item.active { background:var(--pill-bg); color:var(--pill-text); }
 body.light .nav-item.active { background:var(--pill-bg); color:var(--pill-text); }
@@ -449,12 +503,36 @@ body.light .settings-path { background:rgba(24,39,66,.04); }
 .settings-actions .secondary-button { padding:8px 11px; font-size:12px; }
 .settings-actions .secondary-button.active { outline:1px solid var(--accent); color:var(--accent-2); }
 .settings-card .update-card.flat { margin-top:6px; background:transparent; border:0; padding:0; }
-.theme-grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(118px, 1fr)); gap:8px; }
-.theme-swatch { display:flex; align-items:center; gap:9px; padding:8px 9px; border-radius:10px; border:1px solid var(--line); background:var(--soft-button); color:var(--text); text-align:left; font-size:12px; }
-.theme-swatch:hover { background:var(--soft-button-hover); }
-.theme-swatch.active { outline:2px solid var(--accent); outline-offset:1px; }
-.theme-dot { width:26px; height:26px; border-radius:8px; flex:none; border:1px solid rgba(0,0,0,.18); }
-.theme-swatch span:last-child { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+/* Плитки тем: миниатюра окна, а не просто цветной кружок, — по ней видно,
+   как тема выглядит на самом деле. */
+.theme-grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(104px, 1fr)); gap:12px 10px; }
+.theme-card { display:flex; flex-direction:column; gap:7px; min-width:0; padding:0; background:transparent; text-align:left; }
+.theme-preview {
+  position:relative; display:flex; width:100%; aspect-ratio:16 / 11;
+  border-radius:11px; overflow:hidden; background:var(--tp-bg);
+  border:1px solid var(--tp-line);
+  transition:transform .16s ease, box-shadow .16s ease;
+}
+.theme-card:hover .theme-preview { transform:translateY(-2px); box-shadow:0 10px 22px rgba(0,0,0,.22); }
+.theme-card.active .theme-preview { box-shadow:0 0 0 2px var(--accent), 0 8px 20px rgba(0,0,0,.18); }
+.tp-side { display:flex; flex-direction:column; gap:6px; width:28%; flex:none; padding:10px 0 0 8px; background:var(--tp-panel); border-right:1px solid var(--tp-line); }
+.tp-side i { display:block; width:66%; height:4px; border-radius:2px; background:var(--tp-text); opacity:.22; }
+.tp-side i:first-child { width:76%; height:5px; opacity:1; background:var(--tp-accent); }
+.tp-body { display:flex; flex-direction:column; gap:7px; flex:1; min-width:0; padding:10px 9px; }
+.tp-title { display:block; width:58%; height:5px; border-radius:2px; background:var(--tp-text); opacity:.8; }
+.tp-row { display:flex; align-items:center; gap:5px; }
+.tp-row b { display:block; flex:none; width:13px; height:13px; border-radius:4px; background:linear-gradient(140deg, var(--tp-accent), var(--tp-panel)); opacity:.95; }
+.tp-row b:last-child { flex:1; width:auto; height:4px; border-radius:2px; background:var(--tp-text); opacity:.18; }
+.theme-check {
+  position:absolute; top:6px; right:6px; display:grid; place-items:center;
+  width:17px; height:17px; border-radius:50%; font-size:10px; line-height:1;
+  background:var(--tp-text); color:var(--tp-bg);
+  opacity:0; transform:scale(.7); transition:opacity .15s ease, transform .15s ease;
+}
+.theme-card.active .theme-check { opacity:1; transform:none; }
+.theme-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; padding-left:1px; color:var(--muted); font-size:12px; }
+.theme-card:hover .theme-name { color:var(--text); }
+.theme-card.active .theme-name { color:var(--text); font-weight:600; }
 
 /* ---- Отслеживаемые музыканты ------------------------------------------- */
 .artist-follow { background:transparent; color:var(--muted-2); font-size:15px; padding:0; border-radius:7px; }

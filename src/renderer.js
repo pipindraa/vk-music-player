@@ -1993,15 +1993,24 @@ $('#dedupe-tracks').addEventListener('click', async () => {
 // ---- Темы -----------------------------------------------------------------
 // Каждая тема — набор CSS-переменных в styles.css. Светлые дополнительно
 // получают класс light: на нём держатся правки для белых панелей.
+// preview — цвета для миниатюры окна в настройках: фон, панель, акцент,
+// текст и линии. Миниатюра собирается из них, поэтому новая тема сразу видна
+// до применения.
 const THEMES = [
-  { id: 'dark', name: 'Тёмная', light: false, color: '#0c0f15', accent: '#5b8cff' },
-  { id: 'light', name: 'Светлая', light: true, color: '#edf1f7', accent: '#3a63c4' },
-  { id: 'midnight', name: 'Полночь', light: false, color: '#060b16', accent: '#29a9ff' },
-  { id: 'emerald', name: 'Изумруд', light: false, color: '#08110f', accent: '#22c08a' },
-  { id: 'sunset', name: 'Закат', light: false, color: '#140e0b', accent: '#ff7a45' },
-  { id: 'violet', name: 'Неон', light: false, color: '#0e0918', accent: '#b26bff' },
-  { id: 'sepia', name: 'Сепия', light: true, color: '#f3ede1', accent: '#a86a2c' },
-  { id: 'rose', name: 'Розовая', light: true, color: '#fbeef2', accent: '#d94a7c' },
+  { id: 'dark', name: 'Тёмная', light: false, colors: { bg: '#0c0f15', panel: '#141923', accent: '#5b8cff', text: '#f3f6fc', line: 'rgba(255,255,255,.09)' } },
+  { id: 'light', name: 'Светлая', light: true, colors: { bg: '#edf1f7', panel: '#ffffff', accent: '#3a63c4', text: '#172033', line: 'rgba(24,39,66,.12)' } },
+  { id: 'midnight', name: 'Полночь', light: false, colors: { bg: '#050b1a', panel: '#0a1830', accent: '#35b3ff', text: '#e9f4ff', line: 'rgba(130,190,255,.14)' } },
+  { id: 'emerald', name: 'Изумруд', light: false, colors: { bg: '#06120e', panel: '#0b2119', accent: '#2bd698', text: '#e9fbf2', line: 'rgba(110,240,190,.14)' } },
+  { id: 'sunset', name: 'Закат', light: false, colors: { bg: '#170f08', panel: '#26170e', accent: '#ff8a3d', text: '#fff4ea', line: 'rgba(255,190,140,.15)' } },
+  { id: 'violet', name: 'Неон', light: false, colors: { bg: '#0f0a1e', panel: '#190f33', accent: '#b96bff', text: '#f6efff', line: 'rgba(215,170,255,.15)' } },
+  { id: 'ocean', name: 'Океан', light: false, colors: { bg: '#04141b', panel: '#08222d', accent: '#22c3d6', text: '#e6f9fd', line: 'rgba(120,220,240,.14)' } },
+  { id: 'graphite', name: 'Графит', light: false, colors: { bg: '#101215', panel: '#181b20', accent: '#96a9c6', text: '#eef1f5', line: 'rgba(255,255,255,.08)' } },
+  { id: 'cherry', name: 'Вишня', light: false, colors: { bg: '#17070d', panel: '#240d16', accent: '#ff4d6d', text: '#ffeef3', line: 'rgba(255,140,165,.15)' } },
+  { id: 'sepia', name: 'Сепия', light: true, colors: { bg: '#f3ede1', panel: '#fbf7ef', accent: '#a86a2c', text: '#33291c', line: 'rgba(80,60,30,.15)' } },
+  { id: 'rose', name: 'Розовая', light: true, colors: { bg: '#fbeef2', panel: '#ffffff', accent: '#d94a7c', text: '#331a23', line: 'rgba(120,40,70,.13)' } },
+  { id: 'mint', name: 'Мята', light: true, colors: { bg: '#e9f7f1', panel: '#ffffff', accent: '#1f9d75', text: '#12302a', line: 'rgba(20,90,70,.12)' } },
+  { id: 'lavender', name: 'Лаванда', light: true, colors: { bg: '#f2eefc', panel: '#ffffff', accent: '#7b5cd6', text: '#241a3d', line: 'rgba(80,60,150,.13)' } },
+  { id: 'peach', name: 'Персик', light: true, colors: { bg: '#fff1e8', panel: '#fffaf6', accent: '#e2663a', text: '#38241a', line: 'rgba(190,100,60,.13)' } },
 ];
 
 function themeInfo(id) {
@@ -2038,11 +2047,24 @@ function renderThemeGrid() {
   const grid = $('#theme-grid');
   if (!grid) return;
   const current = state.theme;
-  grid.innerHTML = THEMES.map((theme) => `
-    <button class="theme-swatch ${theme.id === current ? 'active' : ''}" data-theme-id="${theme.id}" title="${escapeHtml(theme.name)}">
-      <span class="theme-dot" style="background:${theme.color};box-shadow:inset 0 0 0 7px ${theme.accent}"></span>
-      <span>${escapeHtml(theme.name)}</span>
-    </button>`).join('');
+  grid.innerHTML = THEMES.map((theme) => {
+    const c = theme.colors;
+    const style = `--tp-bg:${c.bg};--tp-panel:${c.panel};--tp-accent:${c.accent};--tp-text:${c.text};--tp-line:${c.line}`;
+    return `
+    <button class="theme-card ${theme.id === current ? 'active' : ''}" data-theme-id="${theme.id}" title="${escapeHtml(theme.name)}" aria-pressed="${theme.id === current}">
+      <span class="theme-preview" style="${style}">
+        <span class="tp-side"><i></i><i></i><i></i></span>
+        <span class="tp-body">
+          <span class="tp-title"></span>
+          <span class="tp-row"><b></b><b></b></span>
+          <span class="tp-row"><b></b><b></b></span>
+          <span class="tp-row"><b></b><b></b></span>
+        </span>
+        <span class="theme-check">✓</span>
+      </span>
+      <span class="theme-name">${escapeHtml(theme.name)}</span>
+    </button>`;
+  }).join('');
 }
 
 function toggleTheme() { cycleTheme(); }
