@@ -14,10 +14,17 @@
 }
 
 * { box-sizing: border-box; }
-body { margin: 0; min-width: 1080px; background: var(--bg); color: var(--text); font: 14px/1.4 Inter, Segoe UI, system-ui, sans-serif; }
+body { margin: 0; min-width: 1080px; padding-top: 34px; background: var(--bg); color: var(--text); font: 14px/1.4 Inter, Segoe UI, system-ui, sans-serif; }
+/* Своя полоса заголовка: тонкая, в цвет темы, вместо системной. Кнопки окна
+   рисует Windows поверх неё справа. */
+.titlebar { position: fixed; top: 0; left: 0; right: 0; height: 34px; z-index: 60; display: flex; align-items: center; gap: 8px; padding: 0 150px 0 12px; background: var(--titlebar-bg, var(--panel)); border-bottom: 1px solid var(--line); -webkit-app-region: drag; user-select: none; }
+.titlebar-mark { display: grid; place-items: center; width: 20px; height: 20px; border-radius: 6px; font-size: 12px; color: #fff; background: linear-gradient(135deg, var(--accent), var(--accent-2)); }
+.titlebar-name { color: var(--muted); font-size: 12px; font-weight: 600; letter-spacing: .01em; }
+body.mini { padding-top: 34px; }
+body.mini .titlebar { padding-right: 150px; }
 button, input, select { font: inherit; }
 button { color: inherit; border: 0; cursor: pointer; }
-.app-shell { height: 100vh; overflow: hidden; display: grid; grid-template-columns: 240px minmax(560px, 1fr) 310px; }
+.app-shell { height: calc(100vh - 34px); overflow: hidden; display: grid; grid-template-columns: 240px minmax(560px, 1fr) 310px; }
 .sidebar, .now-playing { background: var(--panel); border-color: var(--line); }
 .sidebar { border-right: 1px solid var(--line); display: flex; flex-direction: column; padding: 22px 14px 16px; min-height: 0; overflow: hidden; }
 .brand { display:flex; align-items:center; gap:11px; padding: 0 10px 28px; }
@@ -667,6 +674,20 @@ body.light .settings-path { background:rgba(24,39,66,.04); }
 .ts-actions { display:flex; justify-content:flex-end; }
 .ts-close { padding:6px 12px; border-radius:8px; font-size:12px; background:var(--tp-panel, var(--panel-3)); border:1px solid var(--tp-line, var(--line)); }
 @media (max-width:900px) { .theme-picker { grid-template-columns:1fr; } }
+.settings-card-head { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:4px; }
+.settings-card-head h2 { margin:0; }
+/* Редактор своей темы: четыре цвета слева, живой образец справа. */
+.custom-theme-card { width:min(760px, 100%); }
+.custom-theme-grid { display:grid; grid-template-columns:minmax(0, 1fr) 260px; gap:18px; align-items:start; margin-bottom:16px; }
+.custom-theme-fields { display:flex; flex-direction:column; gap:4px; }
+.custom-theme-fields .modal-field input { background:rgba(255,255,255,.06); }
+.light .custom-theme-fields .modal-field input { background:rgba(24,39,66,.05); }
+.custom-color-row { display:grid; grid-template-columns:repeat(4, minmax(0, 1fr)); gap:10px; margin:4px 0 8px; }
+.custom-color { display:flex; flex-direction:column; gap:6px; align-items:center; font-size:11px; color:var(--muted); }
+.custom-color input[type="color"] { width:100%; height:44px; padding:0; border:1px solid var(--line); border-radius:10px; background:transparent; cursor:pointer; appearance:none; -webkit-appearance:none; }
+.custom-color input[type="color"]::-webkit-color-swatch-wrapper { padding:3px; }
+.custom-color input[type="color"]::-webkit-color-swatch { border:0; border-radius:7px; }
+@media (max-width:760px) { .custom-theme-grid { grid-template-columns:1fr; } }
 
 /* ---- Отслеживаемые музыканты ------------------------------------------- */
 .artist-follow { background:transparent; color:var(--muted-2); font-size:15px; padding:0; border-radius:7px; }

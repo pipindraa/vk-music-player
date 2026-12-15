@@ -1996,7 +1996,9 @@ $('#dedupe-tracks').addEventListener('click', async () => {
 // Названия и палитры — как в списке тем редактора: у каждой темы шесть
 // плашек (фон, акцент, зелёный, жёлтый, красный, текст) и своя панель
 // «Элементы». colors — те же цвета для мини-панели и кнопок-образцов.
-const THEMES = [
+// Своя тема хранится в localStorage: четыре цвета (фон, панели, акцент, текст),
+// остальные оттенки считаются из них.
+const BUILTIN_THEMES = [
   { id: 'dark', name: "Тёмная", light: false, colors: { bg: '#0c0f15', panel: '#141923', accent: '#5b8cff', accent2: '#81a5ff', text: '#f3f6fc', ok: '#5fcf96', warn: '#d8b25c', err: '#ef8f8f' }, swatches: ['#171e27', '#9abaff', '#5fcf96', '#d8b25c', '#ef8f8f', '#edf3f8'] },
   { id: 'light', name: "Светлая", light: true, colors: { bg: '#edf1f7', panel: '#ffffff', accent: '#356cca', accent2: '#2f55ad', text: '#172033', ok: '#12a065', warn: '#c17d05', err: '#d24545' }, swatches: ['#eef3f8', '#356cca', '#12a065', '#c17d05', '#d24545', '#172333'] },
   { id: 'system', name: "Как в системе", light: false, followsSystem: true, colors: { bg: '#0b0e14', panel: '#0d1017', accent: '#ffb454', accent2: '#e6b450', text: '#bfbdb6', ok: '#aad94c', warn: '#ffb454', err: '#f07178' }, swatches: ['#0d1017', '#ffb454', '#aad94c', '#ffb454', '#f07178', '#bfbdb6'] },
@@ -2031,21 +2033,127 @@ const LEGACY_THEMES = {
   rose: 'rosepinedawn', mint: 'everforest', lavender: 'rosepine', peach: 'rosepinedawn',
 };
 
+function mixHex(a, b, t) {
+  const parse = (hex) => [0, 2, 4].map((i) => parseInt(hex.replace('#', '').slice(i, i + 2), 16));
+  const A = parse(a);
+  const B = parse(b);
+  return '#' + A.map((v, i) => Math.max(0, Math.min(255, Math.round(v + (B[i] - v) * t))).toString(16).padStart(2, '0')).join('');
+}
+
+function luminanceOf(hex) {
+  const parts = [0, 2, 4].map((i) => parseInt(hex.replace('#', '').slice(i, i + 2), 16) / 255)
+    .map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * parts[0] + 0.7152 * parts[1] + 0.0722 * parts[2];
+}
+
+function customThemeFromColors({ name, bg, panel, accent, text }) {
+  const light = luminanceOf(bg) > 0.5;
+  const accent2 = light ? mixHex(accent, '#000000', 0.25) : mixHex(accent, '#ffffff', 0.35);
+  return {
+    id: 'custom',
+    name: (name || '').trim() || 'Своя тема',
+    light,
+    custom: true,
+    colors: {
+      bg,
+      panel,
+      accent,
+      accent2,
+      text,
+      ok: light ? '#1f9d75' : '#5fcf96',
+      warn: light ? '#b07800' : '#e0b341',
+      err: light ? '#d24545' : '#ef6b6b',
+    },
+    swatches: [bg, accent, light ? '#1f9d75' : '#5fcf96', light ? '#b07800' : '#e0b341', light ? '#d24545' : '#ef6b6b', text],
+  };
+}
+
+function readCustomTheme() {
+  try {
+    const raw = JSON.parse(localStorage.getItem('customTheme') || 'null');
+    if (!raw || !/^#[0-9a-f]{6}$/i.test(raw.bg || '') || !/^#[0-9a-f]{6}$/i.test(raw.panel || '')
+      || !/^#[0-9a-f]{6}$/i.test(raw.accent || '') || !/^#[0-9a-f]{6}$/i.test(raw.text || '')) return null;
+    return customThemeFromColors(raw);
+  } catch {
+    return null;
+  }
+}
+
+function allThemes() {
+  const custom = readCustomTheme();
+  return custom ? [...BUILTIN_THEMES, custom] : BUILTIN_THEMES;
+}
+
 function themeInfo(id) {
   const mapped = LEGACY_THEMES[id] || id;
-  return THEMES.find((theme) => theme.id === mapped) || THEMES[0];
+  return allThemes().find((theme) => theme.id === mapped) || BUILTIN_THEMES[0];
+}
+
+// Своя тема хранит только четыре цвета; остальные переменные считаются из
+// них и ставятся прямо на body, поэтому любой набор остаётся читаемым.
+function applyCustomVars(theme) {
+  const c = theme.colors;
+  const light = theme.light;
+  const css = document.body.style;
+  const set = (name, value) => css.setProperty(name, value);
+  const panel2 = mixHex(c.panel, c.text, light ? 0.04 : 0.06);
+  const panel3 = mixHex(c.panel, c.text, light ? 0.1 : 0.13);
+  const textUi = mixHex(c.text, light ? '#000000' : '#ffffff', light ? 0.1 : 0.2);
+  const muted = mixHex(c.text, c.bg, light ? 0.24 : 0.12);
+  const muted2 = mixHex(c.text, c.bg, light ? 0.45 : 0.32);
+  const pillBg = mixHex(c.bg, c.accent, light ? 0.16 : 0.22);
+  const pillText = light ? mixHex(c.accent, '#000000', 0.32) : mixHex(c.accent, '#ffffff', 0.35);
+  set('--bg', c.bg);
+  set('--panel', c.panel);
+  set('--panel-2', panel2);
+  set('--panel-3', panel3);
+  set('--text', textUi);
+  set('--muted', muted);
+  set('--muted-2', muted2);
+  set('--accent', c.accent);
+  set('--accent-2', c.accent2);
+  set('--line', hexToRgba(textUi, light ? 0.12 : 0.12));
+  set('--shadow', light ? '0 22px 60px rgba(30,40,60,.13)' : '0 22px 60px rgba(0,0,0,.4)');
+  set('--pill-bg', pillBg);
+  set('--pill-text', pillText);
+  set('--soft-button', hexToRgba(c.accent, light ? 0.1 : 0.12));
+  set('--soft-button-hover', hexToRgba(c.accent, light ? 0.18 : 0.2));
+}
+
+function clearCustomVars() {
+  const css = document.body.style;
+  for (const name of ['--bg', '--panel', '--panel-2', '--panel-3', '--text', '--muted', '--muted-2', '--accent', '--accent-2', '--line', '--shadow', '--pill-bg', '--pill-text', '--soft-button', '--soft-button-hover']) {
+    css.removeProperty(name);
+  }
+}
+
+// Полоса заголовка окна под цвет темы: фон — как панель, значки — как текст.
+function syncTitlebar(theme) {
+  const c = theme.colors;
+  const bg = theme.custom ? mixHex(c.panel, c.bg, 0.35) : c.panel;
+  const fg = theme.custom ? mixHex(c.text, c.bg, theme.light ? 0.35 : 0.15) : c.text;
+  document.documentElement.style.setProperty('--titlebar-bg', bg);
+  window.musicAPI?.setTitlebar?.({ color: bg, symbolColor: fg }).catch(() => {});
 }
 
 function applyTheme(id, { persist = true } = {}) {
-  const theme = themeInfo(id);
+  let theme = themeInfo(id);
   state.theme = theme.id;
   // «Как в системе» выбирает тёмную или светлую по настройке Windows.
   const resolved = theme.followsSystem
     ? themeInfo(window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark')
     : theme;
-  document.body.dataset.theme = resolved.id;
-  document.body.classList.toggle('light', resolved.light);
+  if (resolved.custom) {
+    applyCustomVars(resolved);
+    document.body.dataset.theme = resolved.light ? 'light' : 'dark';
+    document.body.classList.toggle('light', resolved.light);
+  } else {
+    clearCustomVars();
+    document.body.dataset.theme = resolved.id;
+    document.body.classList.toggle('light', resolved.light);
+  }
   if (persist || theme.id !== id) localStorage.setItem('theme', theme.id);
+  syncTitlebar(resolved);
   const button = $('#theme-toggle');
   if (button) {
     button.title = `Тема: ${theme.name}. Нажмите, чтобы сменить`;
@@ -2062,8 +2170,9 @@ function applyTheme(id, { persist = true } = {}) {
 // Кнопка в шапке перебирает темы по кругу, чтобы не открывать настройки ради
 // одного клика.
 function cycleTheme() {
-  const index = THEMES.findIndex((theme) => theme.id === state.theme);
-  applyTheme(THEMES[(index + 1) % THEMES.length].id);
+  const list = allThemes();
+  const index = list.findIndex((theme) => theme.id === state.theme);
+  applyTheme(list[(index + 1) % list.length].id);
 }
 
 function themeSampleVars(theme) {
@@ -2092,7 +2201,7 @@ function renderThemeGrid() {
   const grid = $('#theme-grid');
   if (!grid) return;
   const current = state.theme;
-  grid.innerHTML = THEMES.map((theme) => {
+  grid.innerHTML = allThemes().map((theme) => {
     // Шесть плашек как в списке тем редактора: фон, акцент, зелёный,
     // жёлтый, красный и цвет текста. Карточка красится в цвета своей темы,
     // поэтому выбор виден сразу, без применения.
@@ -2181,6 +2290,89 @@ $('#theme-grid')?.addEventListener('pointerleave', () => renderThemeSample(state
 // перекрашивает плеер.
 window.matchMedia?.('(prefers-color-scheme: light)').addEventListener?.('change', () => {
   if (state.theme === 'system') applyTheme('system', { persist: false });
+});
+
+// ---- Своя тема ------------------------------------------------------------
+function customFormValues() {
+  return {
+    name: $('#custom-theme-name')?.value || '',
+    bg: $('#custom-theme-bg')?.value || '#12151c',
+    panel: $('#custom-theme-panel')?.value || '#1a1f2b',
+    accent: $('#custom-theme-accent')?.value || '#5b8cff',
+    text: $('#custom-theme-text')?.value || '#f3f6fc',
+  };
+}
+
+function updateCustomSample() {
+  const sample = $('#custom-theme-sample');
+  if (!sample) return;
+  const theme = customThemeFromColors(customFormValues());
+  sample.setAttribute('style', themeSampleVars(theme));
+}
+
+function openCustomThemeModal() {
+  const modal = $('#custom-theme-modal');
+  if (!modal) return;
+  const saved = readCustomTheme();
+  const colors = saved ? saved.colors : { bg: '#12151c', panel: '#1a1f2b', accent: '#5b8cff', text: '#f3f6fc' };
+  $('#custom-theme-name').value = saved ? saved.name : '';
+  $('#custom-theme-bg').value = colors.bg;
+  $('#custom-theme-panel').value = colors.panel;
+  $('#custom-theme-accent').value = colors.accent;
+  $('#custom-theme-text').value = colors.text;
+  $('#custom-theme-delete').hidden = !saved;
+  $('#custom-theme-status').textContent = '';
+  updateCustomSample();
+  modal.hidden = false;
+  $('#custom-theme-name').focus();
+}
+
+function closeCustomThemeModal() {
+  const modal = $('#custom-theme-modal');
+  if (modal) modal.hidden = true;
+}
+
+$('#custom-theme-open')?.addEventListener('click', openCustomThemeModal);
+$('#custom-theme-close')?.addEventListener('click', closeCustomThemeModal);
+$('#custom-theme-cancel')?.addEventListener('click', closeCustomThemeModal);
+$('#custom-theme-modal')?.addEventListener('click', (event) => {
+  if (event.target.id === 'custom-theme-modal') closeCustomThemeModal();
+});
+for (const id of ['#custom-theme-bg', '#custom-theme-panel', '#custom-theme-accent', '#custom-theme-text']) {
+  $(id)?.addEventListener('input', updateCustomSample);
+}
+$('#custom-theme-save')?.addEventListener('click', () => {
+  const values = customFormValues();
+  // Проверка читаемости: текст на фоне должен быть различим, иначе тема
+  // превратится в нечитаемое пятно.
+  const contrast = contrastRatio(values.text, values.bg);
+  if (contrast < 3) {
+    $('#custom-theme-status').textContent = 'Текст почти сливается с фоном — выберите цвет текста контрастнее.';
+    return;
+  }
+  const theme = customThemeFromColors(values);
+  localStorage.setItem('customTheme', JSON.stringify({ name: theme.name, bg: values.bg, panel: values.panel, accent: values.accent, text: values.text }));
+  closeCustomThemeModal();
+  applyTheme('custom');
+  showToast(`Тема «${theme.name}» сохранена и применена`);
+});
+$('#custom-theme-delete')?.addEventListener('click', () => {
+  localStorage.removeItem('customTheme');
+  closeCustomThemeModal();
+  if (state.theme === 'custom') applyTheme('dark');
+  else renderThemeGrid();
+  showToast('Своя тема удалена');
+});
+
+function contrastRatio(a, b) {
+  const [l1, l2] = [luminanceOf(a), luminanceOf(b)].sort((x, y) => y - x);
+  return (l1 + 0.05) / (l2 + 0.05);
+}
+
+// Пробел в поле названия не должен запускать воспроизведение.
+$('#custom-theme-name')?.addEventListener('keydown', (event) => event.stopPropagation());
+$('#custom-theme-modal')?.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') closeCustomThemeModal();
 });
 setShuffle(state.shuffle, { silent: true });
 

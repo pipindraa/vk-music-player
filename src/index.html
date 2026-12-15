@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
+  <div class="titlebar" id="titlebar"><span class="titlebar-mark">♫</span><span class="titlebar-name">Моя музыка</span></div>
   <div class="app-shell">
     <aside class="sidebar">
       <div class="brand">
@@ -149,7 +150,10 @@
           </div>
 
           <div class="settings-card wide">
-            <h2>Тема оформления</h2>
+            <div class="settings-card-head">
+              <h2>Тема оформления</h2>
+              <button class="secondary-button" id="custom-theme-open">🎨 Своя тема</button>
+            </div>
             <p class="settings-hint">Выберите, как выглядит плеер. У каждой темы своя палитра, а справа видно, как в ней выглядят кнопки, поля и подписи. Кнопка ☼ в шапке тоже переключает темы по кругу.</p>
             <div class="theme-picker">
               <div class="theme-grid" id="theme-grid"></div>
@@ -376,6 +380,55 @@
       <button class="menu-row" data-cover-action="reset" role="menuitem"><span class="menu-check">↺</span><span class="menu-name">Вернуть автоматическую</span></button>
     </div>
     <div class="menu-status" id="cover-menu-status"></div>
+  </div>
+
+  <div class="modal-backdrop" id="custom-theme-modal" hidden>
+    <div class="modal-card custom-theme-card" role="dialog" aria-modal="true" aria-labelledby="custom-theme-title">
+      <div class="modal-head">
+        <div>
+          <div class="eyebrow">СВОЯ ТЕМА</div>
+          <h2 id="custom-theme-title">Соберите свою тему</h2>
+        </div>
+        <button class="icon-button" id="custom-theme-close" title="Закрыть">×</button>
+      </div>
+      <p class="modal-text">Выберите четыре главных цвета — остальные оттенки плеер подберёт сам. Справа сразу видно, как тема выглядит.</p>
+      <div class="custom-theme-grid">
+        <div class="custom-theme-fields">
+          <label class="modal-field">
+            <span>Название</span>
+            <input id="custom-theme-name" type="text" maxlength="30" placeholder="Например, «Моя ночная»" autocomplete="off">
+          </label>
+          <div class="custom-color-row">
+            <label class="custom-color"><input id="custom-theme-bg" type="color" value="#12151c"><span>Фон</span></label>
+            <label class="custom-color"><input id="custom-theme-panel" type="color" value="#1a1f2b"><span>Панели</span></label>
+            <label class="custom-color"><input id="custom-theme-accent" type="color" value="#5b8cff"><span>Акцент</span></label>
+            <label class="custom-color"><input id="custom-theme-text" type="color" value="#f3f6fc"><span>Текст</span></label>
+          </div>
+          <div class="modal-status" id="custom-theme-status"></div>
+        </div>
+        <div class="theme-sample custom-theme-sample" id="custom-theme-sample" aria-hidden="true">
+          <div class="ts-title">Элементы</div>
+          <div class="ts-label">Text Label</div>
+          <div class="ts-field">Text Box</div>
+          <div class="ts-field ts-select">Dropdown<i>▾</i></div>
+          <div class="ts-buttons">
+            <span class="ts-btn">Button 1</span>
+            <span class="ts-btn soft">Button 2</span>
+            <span class="ts-btn ghost">Button 3</span>
+          </div>
+          <div class="ts-pills"><i>пусто</i><i class="ok">успех</i><i class="warn">лимит</i><i class="err">ошибка</i></div>
+          <div class="ts-note">сообщение в логе</div>
+          <div class="ts-actions"><span class="ts-close">Закрыть</span></div>
+        </div>
+      </div>
+      <div class="modal-actions">
+        <button class="secondary-button" id="custom-theme-delete" hidden>Удалить свою тему</button>
+        <div class="modal-actions-right">
+          <button class="secondary-button" id="custom-theme-cancel">Отмена</button>
+          <button class="primary-button" id="custom-theme-save">Сохранить и применить</button>
+        </div>
+      </div>
+    </div>
   </div>
 
   <div class="toast" id="toast" hidden><span id="toast-text"></span><button class="toast-close" id="toast-close" title="Закрыть">×</button></div>

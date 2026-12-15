@@ -14,6 +14,7 @@ contextBridge.exposeInMainWorld('musicAPI', {
   resetCover: (artist, title) => ipcRenderer.invoke('covers:reset', artist, title),
   isManualCover: (artist, title) => ipcRenderer.invoke('covers:manual', artist, title),
   setMini: (enabled) => ipcRenderer.invoke('window:set-mini', enabled),
+  setTitlebar: (options) => ipcRenderer.invoke('window:set-titlebar', options),
   getLoudness: () => ipcRenderer.invoke('loudness:get'),
   setLoudness: (entries) => ipcRenderer.invoke('loudness:set', entries),
   dedupeLibrary: (options) => ipcRenderer.invoke('library:dedupe', options),

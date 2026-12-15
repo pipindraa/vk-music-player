@@ -367,6 +367,10 @@ function createWindow() {
     title: 'Моя музыка',
     autoHideMenuBar: true,
     menuBarVisible: false,
+    // Своя тонкая полоса заголовка вместо системной: кнопки окна остаются
+    // родные, а цвет полосы подгоняется под тему плеера.
+    titleBarStyle: 'hidden',
+    titleBarOverlay: { color: '#141923', symbolColor: '#f3f6fc', height: 34 },
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -948,6 +952,22 @@ ipcMain.handle('playlists:remove-track', async (_event, name, keys) => {
     return { state: 'ok', ...result };
   } catch (error) {
     return playlistFailure(error);
+  }
+});
+
+// Полоса заголовка под цвет темы: фон, цвет значков и высота.
+ipcMain.handle('window:set-titlebar', (event, options) => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  if (!win || !options) return { state: 'error' };
+  try {
+    win.setTitleBarOverlay({
+      color: String(options.color || '#141923'),
+      symbolColor: String(options.symbolColor || '#f3f6fc'),
+      height: 34,
+    });
+    return { state: 'ok' };
+  } catch {
+    return { state: 'error' };
   }
 });
 
