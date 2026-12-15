@@ -1993,24 +1993,24 @@ $('#dedupe-tracks').addEventListener('click', async () => {
 // ---- Темы -----------------------------------------------------------------
 // Каждая тема — набор CSS-переменных в styles.css. Светлые дополнительно
 // получают класс light: на нём держатся правки для белых панелей.
-// preview — цвета для миниатюры окна в настройках: фон, панель, акцент,
-// текст и линии. Миниатюра собирается из них, поэтому новая тема сразу видна
-// до применения.
+// colors — палитра для карточки темы и для панели «Элементы»: фон, панель,
+// основной и дополнительный акцент, текст и линии. Панель собирается из них,
+// поэтому тему видно целиком ещё до применения — как в списке тем редактора.
 const THEMES = [
-  { id: 'dark', name: 'Тёмная', light: false, colors: { bg: '#0c0f15', panel: '#141923', accent: '#5b8cff', text: '#f3f6fc', line: 'rgba(255,255,255,.09)' } },
-  { id: 'light', name: 'Светлая', light: true, colors: { bg: '#edf1f7', panel: '#ffffff', accent: '#3a63c4', text: '#172033', line: 'rgba(24,39,66,.12)' } },
-  { id: 'midnight', name: 'Полночь', light: false, colors: { bg: '#050b1a', panel: '#0a1830', accent: '#35b3ff', text: '#e9f4ff', line: 'rgba(130,190,255,.14)' } },
-  { id: 'emerald', name: 'Изумруд', light: false, colors: { bg: '#06120e', panel: '#0b2119', accent: '#2bd698', text: '#e9fbf2', line: 'rgba(110,240,190,.14)' } },
-  { id: 'sunset', name: 'Закат', light: false, colors: { bg: '#170f08', panel: '#26170e', accent: '#ff8a3d', text: '#fff4ea', line: 'rgba(255,190,140,.15)' } },
-  { id: 'violet', name: 'Неон', light: false, colors: { bg: '#0f0a1e', panel: '#190f33', accent: '#b96bff', text: '#f6efff', line: 'rgba(215,170,255,.15)' } },
-  { id: 'ocean', name: 'Океан', light: false, colors: { bg: '#04141b', panel: '#08222d', accent: '#22c3d6', text: '#e6f9fd', line: 'rgba(120,220,240,.14)' } },
-  { id: 'graphite', name: 'Графит', light: false, colors: { bg: '#101215', panel: '#181b20', accent: '#96a9c6', text: '#eef1f5', line: 'rgba(255,255,255,.08)' } },
-  { id: 'cherry', name: 'Вишня', light: false, colors: { bg: '#17070d', panel: '#240d16', accent: '#ff4d6d', text: '#ffeef3', line: 'rgba(255,140,165,.15)' } },
-  { id: 'sepia', name: 'Сепия', light: true, colors: { bg: '#f3ede1', panel: '#fbf7ef', accent: '#a86a2c', text: '#33291c', line: 'rgba(80,60,30,.15)' } },
-  { id: 'rose', name: 'Розовая', light: true, colors: { bg: '#fbeef2', panel: '#ffffff', accent: '#d94a7c', text: '#331a23', line: 'rgba(120,40,70,.13)' } },
-  { id: 'mint', name: 'Мята', light: true, colors: { bg: '#e9f7f1', panel: '#ffffff', accent: '#1f9d75', text: '#12302a', line: 'rgba(20,90,70,.12)' } },
-  { id: 'lavender', name: 'Лаванда', light: true, colors: { bg: '#f2eefc', panel: '#ffffff', accent: '#7b5cd6', text: '#241a3d', line: 'rgba(80,60,150,.13)' } },
-  { id: 'peach', name: 'Персик', light: true, colors: { bg: '#fff1e8', panel: '#fffaf6', accent: '#e2663a', text: '#38241a', line: 'rgba(190,100,60,.13)' } },
+  { id: 'dark', name: 'Тёмная', light: false, colors: { bg: '#0c0f15', panel: '#141923', accent: '#5b8cff', accent2: '#81a5ff', text: '#f3f6fc', line: 'rgba(255,255,255,.09)' } },
+  { id: 'light', name: 'Светлая', light: true, colors: { bg: '#edf1f7', panel: '#ffffff', accent: '#3a63c4', accent2: '#2f55ad', text: '#172033', line: 'rgba(24,39,66,.12)' } },
+  { id: 'midnight', name: 'Полночь', light: false, colors: { bg: '#050b1a', panel: '#0a1830', accent: '#35b3ff', accent2: '#7fd0ff', text: '#e9f4ff', line: 'rgba(130,190,255,.14)' } },
+  { id: 'emerald', name: 'Изумруд', light: false, colors: { bg: '#06120e', panel: '#0b2119', accent: '#2bd698', accent2: '#79eec4', text: '#e9fbf2', line: 'rgba(110,240,190,.14)' } },
+  { id: 'sunset', name: 'Закат', light: false, colors: { bg: '#170f08', panel: '#26170e', accent: '#ff8a3d', accent2: '#ffb37a', text: '#fff4ea', line: 'rgba(255,190,140,.15)' } },
+  { id: 'violet', name: 'Неон', light: false, colors: { bg: '#0f0a1e', panel: '#190f33', accent: '#b96bff', accent2: '#d7a8ff', text: '#f6efff', line: 'rgba(215,170,255,.15)' } },
+  { id: 'ocean', name: 'Океан', light: false, colors: { bg: '#04141b', panel: '#08222d', accent: '#22c3d6', accent2: '#76e2ee', text: '#e6f9fd', line: 'rgba(120,220,240,.14)' } },
+  { id: 'graphite', name: 'Графит', light: false, colors: { bg: '#101215', panel: '#181b20', accent: '#96a9c6', accent2: '#c3d1e4', text: '#eef1f5', line: 'rgba(255,255,255,.08)' } },
+  { id: 'cherry', name: 'Вишня', light: false, colors: { bg: '#17070d', panel: '#240d16', accent: '#ff4d6d', accent2: '#ff92a8', text: '#ffeef3', line: 'rgba(255,140,165,.15)' } },
+  { id: 'sepia', name: 'Сепия', light: true, colors: { bg: '#f3ede1', panel: '#fbf7ef', accent: '#a86a2c', accent2: '#8c5520', text: '#33291c', line: 'rgba(80,60,30,.15)' } },
+  { id: 'rose', name: 'Розовая', light: true, colors: { bg: '#fbeef2', panel: '#ffffff', accent: '#d94a7c', accent2: '#b83563', text: '#331a23', line: 'rgba(120,40,70,.13)' } },
+  { id: 'mint', name: 'Мята', light: true, colors: { bg: '#e9f7f1', panel: '#ffffff', accent: '#1f9d75', accent2: '#177e5e', text: '#12302a', line: 'rgba(20,90,70,.12)' } },
+  { id: 'lavender', name: 'Лаванда', light: true, colors: { bg: '#f2eefc', panel: '#ffffff', accent: '#7b5cd6', accent2: '#6547bd', text: '#241a3d', line: 'rgba(80,60,150,.13)' } },
+  { id: 'peach', name: 'Персик', light: true, colors: { bg: '#fff1e8', panel: '#fffaf6', accent: '#e2663a', accent2: '#c4512b', text: '#38241a', line: 'rgba(190,100,60,.13)' } },
 ];
 
 function themeInfo(id) {
@@ -2043,28 +2043,39 @@ function cycleTheme() {
   applyTheme(THEMES[(index + 1) % THEMES.length].id);
 }
 
+function themeSampleVars(theme) {
+  const c = theme.colors;
+  return `--tp-bg:${c.bg};--tp-panel:${c.panel};--tp-accent:${c.accent};--tp-accent2:${c.accent2};--tp-text:${c.text};--tp-line:${c.line}`;
+}
+
+// Панель «Элементы» справа: в ней видно, как в теме выглядят поле, список,
+// кнопки, подписи и сообщение. Наведение на карточку показывает тему здесь
+// до применения — так выбор не вслепую.
+function renderThemeSample(id) {
+  const sample = $('#theme-sample');
+  if (!sample) return;
+  sample.setAttribute('style', themeSampleVars(themeInfo(id)));
+}
+
 function renderThemeGrid() {
   const grid = $('#theme-grid');
   if (!grid) return;
   const current = state.theme;
   grid.innerHTML = THEMES.map((theme) => {
     const c = theme.colors;
-    const style = `--tp-bg:${c.bg};--tp-panel:${c.panel};--tp-accent:${c.accent};--tp-text:${c.text};--tp-line:${c.line}`;
+    // Полоска палитры: акцент, второй акцент, текст, панель, фон.
+    const strip = [c.accent, c.accent2, c.text, c.panel, c.bg]
+      .map((color) => `<i style="background:${color}"></i>`).join('');
     return `
     <button class="theme-card ${theme.id === current ? 'active' : ''}" data-theme-id="${theme.id}" title="${escapeHtml(theme.name)}" aria-pressed="${theme.id === current}">
-      <span class="theme-preview" style="${style}">
-        <span class="tp-side"><i></i><i></i><i></i></span>
-        <span class="tp-body">
-          <span class="tp-title"></span>
-          <span class="tp-row"><b></b><b></b></span>
-          <span class="tp-row"><b></b><b></b></span>
-          <span class="tp-row"><b></b><b></b></span>
-        </span>
+      <span class="theme-card-head">
+        <span class="theme-name">${escapeHtml(theme.name)}</span>
         <span class="theme-check">✓</span>
       </span>
-      <span class="theme-name">${escapeHtml(theme.name)}</span>
+      <span class="theme-strip">${strip}</span>
     </button>`;
   }).join('');
+  renderThemeSample(current);
 }
 
 function toggleTheme() { cycleTheme(); }
@@ -2118,6 +2129,16 @@ $('#theme-grid')?.addEventListener('click', (event) => {
   const swatch = event.target.closest('[data-theme-id]');
   if (swatch) applyTheme(swatch.dataset.themeId);
 });
+// Наведение и фокус показывают тему в панели «Элементы», не применяя её.
+$('#theme-grid')?.addEventListener('pointerover', (event) => {
+  const card = event.target.closest('[data-theme-id]');
+  if (card) renderThemeSample(card.dataset.themeId);
+});
+$('#theme-grid')?.addEventListener('focusin', (event) => {
+  const card = event.target.closest('[data-theme-id]');
+  if (card) renderThemeSample(card.dataset.themeId);
+});
+$('#theme-grid')?.addEventListener('pointerleave', () => renderThemeSample(state.theme));
 setShuffle(state.shuffle, { silent: true });
 
 let updateState = { state: 'idle', version: null, percent: 0, hasToken: false };

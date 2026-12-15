@@ -148,10 +148,26 @@
             <div class="library-path dedupe-note" id="dedupe-note" hidden></div>
           </div>
 
-          <div class="settings-card">
+          <div class="settings-card wide">
             <h2>Тема оформления</h2>
-            <p class="settings-hint">Выберите, как выглядит плеер. Кнопка ☼ в шапке тоже переключает темы по кругу.</p>
-            <div class="theme-grid" id="theme-grid"></div>
+            <p class="settings-hint">Выберите, как выглядит плеер. У каждой темы своя палитра, а справа видно, как в ней выглядят кнопки, поля и подписи. Кнопка ☼ в шапке тоже переключает темы по кругу.</p>
+            <div class="theme-picker">
+              <div class="theme-grid" id="theme-grid"></div>
+              <div class="theme-sample" id="theme-sample" aria-hidden="true">
+                <div class="ts-title">Элементы</div>
+                <div class="ts-label">Текст</div>
+                <div class="ts-field">Текст в поле</div>
+                <div class="ts-field ts-select">Выберите<i>▾</i></div>
+                <div class="ts-buttons">
+                  <span class="ts-btn">Кнопка</span>
+                  <span class="ts-btn soft">Кнопка</span>
+                  <span class="ts-btn ghost">Кнопка</span>
+                </div>
+                <div class="ts-pills"><i>пусто</i><i class="ok">успех</i><i class="warn">лимит</i><i class="err">ошибка</i></div>
+                <div class="ts-note">сообщение в логе</div>
+                <div class="ts-actions"><span class="ts-close">Закрыть</span></div>
+              </div>
+            </div>
           </div>
 
           <div class="settings-card">
