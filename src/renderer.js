@@ -1993,45 +1993,68 @@ $('#dedupe-tracks').addEventListener('click', async () => {
 // ---- Темы -----------------------------------------------------------------
 // Каждая тема — набор CSS-переменных в styles.css. Светлые дополнительно
 // получают класс light: на нём держатся правки для белых панелей.
-// colors — палитра для карточки темы и для панели «Элементы»: фон, панель,
-// основной и дополнительный акцент, текст и линии. Панель собирается из них,
-// поэтому тему видно целиком ещё до применения — как в списке тем редактора.
+// Названия и палитры — как в списке тем редактора: у каждой темы шесть
+// плашек (фон, акцент, зелёный, жёлтый, красный, текст) и своя панель
+// «Элементы». colors — те же цвета для мини-панели и кнопок-образцов.
 const THEMES = [
-  { id: 'dark', name: 'Тёмная', light: false, colors: { bg: '#0c0f15', panel: '#141923', accent: '#5b8cff', accent2: '#81a5ff', text: '#f3f6fc', line: 'rgba(255,255,255,.09)' } },
-  { id: 'light', name: 'Светлая', light: true, colors: { bg: '#edf1f7', panel: '#ffffff', accent: '#3a63c4', accent2: '#2f55ad', text: '#172033', line: 'rgba(24,39,66,.12)' } },
-  { id: 'midnight', name: 'Полночь', light: false, colors: { bg: '#050b1a', panel: '#0a1830', accent: '#35b3ff', accent2: '#7fd0ff', text: '#e9f4ff', line: 'rgba(130,190,255,.14)' } },
-  { id: 'emerald', name: 'Изумруд', light: false, colors: { bg: '#06120e', panel: '#0b2119', accent: '#2bd698', accent2: '#79eec4', text: '#e9fbf2', line: 'rgba(110,240,190,.14)' } },
-  { id: 'sunset', name: 'Закат', light: false, colors: { bg: '#170f08', panel: '#26170e', accent: '#ff8a3d', accent2: '#ffb37a', text: '#fff4ea', line: 'rgba(255,190,140,.15)' } },
-  { id: 'violet', name: 'Неон', light: false, colors: { bg: '#0f0a1e', panel: '#190f33', accent: '#b96bff', accent2: '#d7a8ff', text: '#f6efff', line: 'rgba(215,170,255,.15)' } },
-  { id: 'ocean', name: 'Океан', light: false, colors: { bg: '#04141b', panel: '#08222d', accent: '#22c3d6', accent2: '#76e2ee', text: '#e6f9fd', line: 'rgba(120,220,240,.14)' } },
-  { id: 'graphite', name: 'Графит', light: false, colors: { bg: '#101215', panel: '#181b20', accent: '#96a9c6', accent2: '#c3d1e4', text: '#eef1f5', line: 'rgba(255,255,255,.08)' } },
-  { id: 'cherry', name: 'Вишня', light: false, colors: { bg: '#17070d', panel: '#240d16', accent: '#ff4d6d', accent2: '#ff92a8', text: '#ffeef3', line: 'rgba(255,140,165,.15)' } },
-  { id: 'sepia', name: 'Сепия', light: true, colors: { bg: '#f3ede1', panel: '#fbf7ef', accent: '#a86a2c', accent2: '#8c5520', text: '#33291c', line: 'rgba(80,60,30,.15)' } },
-  { id: 'rose', name: 'Розовая', light: true, colors: { bg: '#fbeef2', panel: '#ffffff', accent: '#d94a7c', accent2: '#b83563', text: '#331a23', line: 'rgba(120,40,70,.13)' } },
-  { id: 'mint', name: 'Мята', light: true, colors: { bg: '#e9f7f1', panel: '#ffffff', accent: '#1f9d75', accent2: '#177e5e', text: '#12302a', line: 'rgba(20,90,70,.12)' } },
-  { id: 'lavender', name: 'Лаванда', light: true, colors: { bg: '#f2eefc', panel: '#ffffff', accent: '#7b5cd6', accent2: '#6547bd', text: '#241a3d', line: 'rgba(80,60,150,.13)' } },
-  { id: 'peach', name: 'Персик', light: true, colors: { bg: '#fff1e8', panel: '#fffaf6', accent: '#e2663a', accent2: '#c4512b', text: '#38241a', line: 'rgba(190,100,60,.13)' } },
+  { id: 'dark', name: "Тёмная", light: false, colors: { bg: '#0c0f15', panel: '#141923', accent: '#5b8cff', accent2: '#81a5ff', text: '#f3f6fc', ok: '#5fcf96', warn: '#d8b25c', err: '#ef8f8f' }, swatches: ['#171e27', '#9abaff', '#5fcf96', '#d8b25c', '#ef8f8f', '#edf3f8'] },
+  { id: 'light', name: "Светлая", light: true, colors: { bg: '#edf1f7', panel: '#ffffff', accent: '#356cca', accent2: '#2f55ad', text: '#172033', ok: '#12a065', warn: '#c17d05', err: '#d24545' }, swatches: ['#eef3f8', '#356cca', '#12a065', '#c17d05', '#d24545', '#172333'] },
+  { id: 'system', name: "Как в системе", light: false, followsSystem: true, colors: { bg: '#0b0e14', panel: '#0d1017', accent: '#ffb454', accent2: '#e6b450', text: '#bfbdb6', ok: '#aad94c', warn: '#ffb454', err: '#f07178' }, swatches: ['#0d1017', '#ffb454', '#aad94c', '#ffb454', '#f07178', '#bfbdb6'] },
+  { id: 'catppuccin', name: "Catppuccin", light: false, colors: { bg: '#1e1e2e', panel: '#181825', accent: '#89b4fa', accent2: '#b4befe', text: '#cdd6f4', ok: '#a6e3a1', warn: '#f9e2af', err: '#f38ba8' }, swatches: ['#1e1e2e', '#89b4fa', '#a6e3a1', '#f9e2af', '#f38ba8', '#cdd6f4'] },
+  { id: 'kanagawa', name: "Kanagawa", light: false, colors: { bg: '#1f1f28', panel: '#16161d', accent: '#7e9cd8', accent2: '#957fb8', text: '#dcd7ba', ok: '#76946a', warn: '#dca561', err: '#e46876' }, swatches: ['#1f1f28', '#7e9cd8', '#76946a', '#dca561', '#e46876', '#dcd7ba'] },
+  { id: 'nord', name: "Nord", light: false, colors: { bg: '#2e3440', panel: '#292e39', accent: '#88c0d0', accent2: '#81a1c1', text: '#eceff4', ok: '#a3be8c', warn: '#ebcb8b', err: '#bf616a' }, swatches: ['#2e3440', '#88c0d0', '#a3be8c', '#ebcb8b', '#bf616a', '#eceff4'] },
+  { id: 'ayu', name: "Ayu", light: false, colors: { bg: '#0b0e14', panel: '#0d1017', accent: '#ffb454', accent2: '#e6b450', text: '#bfbdb6', ok: '#aad94c', warn: '#ffcc66', err: '#f07178' }, swatches: ['#0b0e14', '#ffb454', '#aad94c', '#e6b450', '#f07178', '#bfbdb6'] },
+  { id: 'breeze', name: "Breeze", light: false, colors: { bg: '#232629', panel: '#1b1e20', accent: '#3daee9', accent2: '#93ceeb', text: '#eff0f1', ok: '#27ae60', warn: '#f67400', err: '#da4453' }, swatches: ['#232629', '#3daee9', '#27ae60', '#f67400', '#da4453', '#eff0f1'] },
+  { id: 'onedark', name: "One Dark", light: false, colors: { bg: '#282c34', panel: '#21252b', accent: '#61afef', accent2: '#56b6c2', text: '#abb2bf', ok: '#98c379', warn: '#e5c07b', err: '#e06c75' }, swatches: ['#282c34', '#61afef', '#98c379', '#e5c07b', '#e06c75', '#abb2bf'] },
+  { id: 'dracula', name: "Dracula", light: false, colors: { bg: '#282a36', panel: '#21222c', accent: '#bd93f9', accent2: '#ff79c6', text: '#f8f8f2', ok: '#50fa7b', warn: '#ffb86c', err: '#ff5555' }, swatches: ['#282a36', '#bd93f9', '#50fa7b', '#ffb86c', '#ff5555', '#f8f8f2'] },
+  { id: 'tokyonight', name: "Tokyo Night", light: false, colors: { bg: '#1a1b26', panel: '#16161e', accent: '#7aa2f7', accent2: '#bb9af7', text: '#c0caf5', ok: '#9ece6a', warn: '#e0af68', err: '#f7768e' }, swatches: ['#1a1b26', '#7aa2f7', '#9ece6a', '#e0af68', '#f7768e', '#c0caf5'] },
+  { id: 'gruvbox', name: "Gruvbox", light: false, colors: { bg: '#282828', panel: '#1d2021', accent: '#fabd2f', accent2: '#83a598', text: '#ebdbb2', ok: '#b8bb26', warn: '#d79921', err: '#fb4934' }, swatches: ['#282828', '#83a598', '#b8bb26', '#fabd2f', '#fb4934', '#ebdbb2'] },
+  { id: 'nightowl', name: "Night Owl", light: false, colors: { bg: '#011627', panel: '#01111d', accent: '#82aaff', accent2: '#7fdbca', text: '#d6deeb', ok: '#22da6e', warn: '#ecc48d', err: '#ef5350' }, swatches: ['#011627', '#82aaff', '#22da6e', '#ecc48d', '#ef5350', '#d6deeb'] },
+  { id: 'everforest', name: "Everforest", light: false, colors: { bg: '#2d353b', panel: '#272e33', accent: '#a7c080', accent2: '#dbbc7f', text: '#d3c6aa', ok: '#a7c080', warn: '#dbbc7f', err: '#e67e80' }, swatches: ['#2d353b', '#a7c080', '#8da101', '#dbbc7f', '#e67e80', '#d3c6aa'] },
+  { id: 'palenight', name: "Material Palenight", light: false, colors: { bg: '#292d3e', panel: '#1e2132', accent: '#82aaff', accent2: '#c792ea', text: '#a6accd', ok: '#c3e88d', warn: '#ffcb6b', err: '#f07178' }, swatches: ['#292d3e', '#82aaff', '#c3e88d', '#ffcb6b', '#f07178', '#a6accd'] },
+  { id: 'synthwave', name: "Synthwave '84", light: false, colors: { bg: '#241b2f', panel: '#1e1a2e', accent: '#f97e72', accent2: '#72f1b8', text: '#f4eee4', ok: '#72f1b8', warn: '#ffd319', err: '#fe4450' }, swatches: ['#241b2f', '#f97e72', '#72f1b8', '#ffd319', '#fe4450', '#f8f8f2'] },
+  { id: 'horizon', name: "Horizon", light: false, colors: { bg: '#1c1e26', panel: '#16171d', accent: '#e95678', accent2: '#fab795', text: '#e0e0e0', ok: '#29d398', warn: '#fac29a', err: '#ec6a88' }, swatches: ['#1c1e26', '#e95678', '#29d398', '#fab795', '#ec6a88', '#e0e0e0'] },
+  { id: 'zenburn', name: "Zenburn", light: false, colors: { bg: '#3f3f3f', panel: '#353535', accent: '#8cd0d3', accent2: '#f0dfaf', text: '#dcdccc', ok: '#7f9f7f', warn: '#f0dfaf', err: '#cc9393' }, swatches: ['#3f3f3f', '#8cd0d3', '#7f9f7f', '#f0dfaf', '#cc9393', '#dcdccc'] },
+  { id: 'rosepine', name: "Rosé Pine", light: false, colors: { bg: '#191724', panel: '#1f1d2e', accent: '#c4a7e7', accent2: '#ebbcba', text: '#e0def4', ok: '#9ccfd8', warn: '#f6c177', err: '#eb6f92' }, swatches: ['#191724', '#c4a7e7', '#9ccfd8', '#f6c177', '#eb6f92', '#e0def4'] },
+  { id: 'rosepinedawn', name: "Rosé Pine Dawn", light: true, colors: { bg: '#faf4ed', panel: '#fffaf3', accent: '#907aa9', accent2: '#d7827e', text: '#575279', ok: '#56949f', warn: '#ea9d34', err: '#b4637a' }, swatches: ['#faf4ed', '#907aa9', '#56949f', '#ea9d34', '#b4637a', '#575279'] },
+  { id: 'vesper', name: "Vesper", light: false, colors: { bg: '#101010', panel: '#0d0d0d', accent: '#ffc799', accent2: '#99ffe4', text: '#ffffff', ok: '#99ffe4', warn: '#ffcbaa', err: '#ff8080' }, swatches: ['#101010', '#ffc799', '#99ffe4', '#ffcbaa', '#ff8080', '#ffffff'] },
+  { id: 'solarized', name: "Solarized", light: false, colors: { bg: '#002b36', panel: '#073642', accent: '#268bd2', accent2: '#2aa198', text: '#93a1a1', ok: '#859900', warn: '#b58900', err: '#dc322f' }, swatches: ['#002b36', '#268bd2', '#859900', '#b58900', '#dc322f', '#93a1a1'] },
+  { id: 'monokai', name: "Monokai Pro", light: false, colors: { bg: '#2d2a2e', panel: '#221f22', accent: '#ffd866', accent2: '#ff6188', text: '#fcfcfa', ok: '#a9dc76', warn: '#fc9867', err: '#ff6188' }, swatches: ['#2d2a2e', '#a9dc76', '#ffd866', '#fc9867', '#ff6188', '#fcfcfa'] },
+  { id: 'github', name: "GitHub", light: false, colors: { bg: '#0d1117', panel: '#010409', accent: '#58a6ff', accent2: '#3fb950', text: '#e6edf3', ok: '#3fb950', warn: '#d29922', err: '#f85149' }, swatches: ['#0d1117', '#58a6ff', '#3fb950', '#d29922', '#f85149', '#e6edf3'] },
 ];
 
+// Старые id тем (до 0.9.18) переносим в ближайшие новые, чтобы у тех, кто уже
+// выбрал тему, после обновления не слетел выбор.
+const LEGACY_THEMES = {
+  midnight: 'tokyonight', violet: 'dracula', emerald: 'everforest', sunset: 'gruvbox',
+  ocean: 'nightowl', graphite: 'onedark', cherry: 'horizon', sepia: 'rosepinedawn',
+  rose: 'rosepinedawn', mint: 'everforest', lavender: 'rosepine', peach: 'rosepinedawn',
+};
+
 function themeInfo(id) {
-  return THEMES.find((theme) => theme.id === id) || THEMES[0];
+  const mapped = LEGACY_THEMES[id] || id;
+  return THEMES.find((theme) => theme.id === mapped) || THEMES[0];
 }
 
 function applyTheme(id, { persist = true } = {}) {
   const theme = themeInfo(id);
   state.theme = theme.id;
-  document.body.dataset.theme = theme.id;
-  document.body.classList.toggle('light', theme.light);
-  if (persist) localStorage.setItem('theme', theme.id);
+  // «Как в системе» выбирает тёмную или светлую по настройке Windows.
+  const resolved = theme.followsSystem
+    ? themeInfo(window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark')
+    : theme;
+  document.body.dataset.theme = resolved.id;
+  document.body.classList.toggle('light', resolved.light);
+  if (persist || theme.id !== id) localStorage.setItem('theme', theme.id);
   const button = $('#theme-toggle');
   if (button) {
     button.title = `Тема: ${theme.name}. Нажмите, чтобы сменить`;
-    button.textContent = theme.light ? '☾' : '☼';
+    button.textContent = resolved.light ? '☾' : '☼';
   }
   const mini = $('#mini-theme');
   if (mini) {
     mini.title = `Тема: ${theme.name}`;
-    mini.textContent = theme.light ? '☾' : '☼';
+    mini.textContent = resolved.light ? '☾' : '☼';
   }
   renderThemeGrid();
 }
@@ -2045,7 +2068,7 @@ function cycleTheme() {
 
 function themeSampleVars(theme) {
   const c = theme.colors;
-  return `--tp-bg:${c.bg};--tp-panel:${c.panel};--tp-accent:${c.accent};--tp-accent2:${c.accent2};--tp-text:${c.text};--tp-line:${c.line}`;
+  return `--tp-bg:${c.bg};--tp-panel:${c.panel};--tp-accent:${c.accent};--tp-accent2:${c.accent2};--tp-text:${c.text};--tp-line:${c.ok}33;--tp-ok:${c.ok};--tp-warn:${c.warn};--tp-err:${c.err}`;
 }
 
 // Панель «Элементы» справа: в ней видно, как в теме выглядят поле, список,
@@ -2057,17 +2080,32 @@ function renderThemeSample(id) {
   sample.setAttribute('style', themeSampleVars(themeInfo(id)));
 }
 
+function hexToRgba(hex, alpha) {
+  const value = hex.replace('#', '');
+  const r = parseInt(value.slice(0, 2), 16);
+  const g = parseInt(value.slice(2, 4), 16);
+  const b = parseInt(value.slice(4, 6), 16);
+  return `rgba(${r},${g},${b},${alpha})`;
+}
+
 function renderThemeGrid() {
   const grid = $('#theme-grid');
   if (!grid) return;
   const current = state.theme;
   grid.innerHTML = THEMES.map((theme) => {
-    const c = theme.colors;
-    // Полоска палитры: акцент, второй акцент, текст, панель, фон.
-    const strip = [c.accent, c.accent2, c.text, c.panel, c.bg]
+    // Шесть плашек как в списке тем редактора: фон, акцент, зелёный,
+    // жёлтый, красный и цвет текста. Карточка красится в цвета своей темы,
+    // поэтому выбор виден сразу, без применения.
+    const strip = theme.swatches
       .map((color) => `<i style="background:${color}"></i>`).join('');
+    const style = [
+      `--tc-bg:${theme.swatches[0]}`,
+      `--tc-accent:${theme.swatches[1]}`,
+      `--tc-text:${theme.swatches[5]}`,
+      `--tc-line:${hexToRgba(theme.swatches[5], 0.14)}`,
+    ].join(';');
     return `
-    <button class="theme-card ${theme.id === current ? 'active' : ''}" data-theme-id="${theme.id}" title="${escapeHtml(theme.name)}" aria-pressed="${theme.id === current}">
+    <button class="theme-card ${theme.id === current ? 'active' : ''}" data-theme-id="${theme.id}" style="${style}" title="${escapeHtml(theme.name)}" aria-pressed="${theme.id === current}">
       <span class="theme-card-head">
         <span class="theme-name">${escapeHtml(theme.name)}</span>
         <span class="theme-check">✓</span>
@@ -2139,6 +2177,11 @@ $('#theme-grid')?.addEventListener('focusin', (event) => {
   if (card) renderThemeSample(card.dataset.themeId);
 });
 $('#theme-grid')?.addEventListener('pointerleave', () => renderThemeSample(state.theme));
+// Если выбрана «Как в системе», смена светлой/тёмной схемы Windows сразу
+// перекрашивает плеер.
+window.matchMedia?.('(prefers-color-scheme: light)').addEventListener?.('change', () => {
+  if (state.theme === 'system') applyTheme('system', { persist: false });
+});
 setShuffle(state.shuffle, { silent: true });
 
 let updateState = { state: 'idle', version: null, percent: 0, hasToken: false };
