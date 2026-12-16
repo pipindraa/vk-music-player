@@ -442,7 +442,7 @@ function updateHeader(tracks) {
   // плеера (треки останутся в «Моей музыке», синхронизация её больше не вернёт).
   if (editButton) {
     editButton.hidden = !currentPlaylist;
-    editButton.textContent = currentPlaylist ? (mine ? '✎ Изменить' : '🗑 Убрать из плеера') : '✎ Изменить';
+    editButton.textContent = currentPlaylist ? (mine ? '✎ Изменить' : 'Убрать из плеера') : '✎ Изменить';
     editButton.title = mine ? 'Переименовать или удалить плейлист' : 'Удалить подборку из плеера — треки останутся';
   }
   $('#clear-search').hidden = !state.search;
