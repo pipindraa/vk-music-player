@@ -97,6 +97,20 @@ test('создание, переименование и удаление под�
   await cleanup(root, userData);
 });
 
+test('подборку из ВК можно убрать из плеера, треки не трогаются', async () => {
+  const root = await makeLibrary();
+  const { store, userData } = await makeStore(root, []);
+  await store.syncFromVk('чоткая музыка', [keyFor('artist', 'one')], { vkId: 53, vkKey: '433141315_53', owner: { name: 'Даня' } });
+  assert.equal(await store.isEditable('чоткая музыка'), false);
+  const result = await store.forget('чоткая музыка');
+  assert.equal(result.name, 'чоткая музыка');
+  assert.equal(result.vkId, '53');
+  assert.equal(result.vkKey, '433141315_53');
+  assert.equal((await store.state()).playlists.length, 0);
+  assert.equal(await fs.readFile(path.join(root, 'Моя музыка', 'artist - one.mp3'), 'utf8'), 'aaaaaaaaaa');
+  await cleanup(root, userData);
+});
+
 test('старый формат { editable } читается как список подборок', async () => {
   const root = await makeLibrary();
   const userData = await fs.mkdtemp(path.join(os.tmpdir(), 'vk-playlist-data-'));

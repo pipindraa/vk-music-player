@@ -435,10 +435,16 @@ function updateHeader(tracks) {
   // чтобы не обещать того, что плеер не станет делать.
   const addButton = $('#playlist-add');
   const editButton = $('#playlist-edit');
-  const mine = state.playlist ? Boolean(playlistInfo(state.playlist)?.editable) : false;
+  const currentPlaylist = state.playlist ? playlistInfo(state.playlist) : null;
+  const mine = Boolean(currentPlaylist?.editable);
   if (addButton) addButton.hidden = !mine;
-  // Переименовать и удалить можно только свою подборку: чужая — это состав ВК.
-  if (editButton) editButton.hidden = !mine;
+  // Свою подборку можно переименовать и удалить, подборку из ВК — убрать из
+  // плеера (треки останутся в «Моей музыке», синхронизация её больше не вернёт).
+  if (editButton) {
+    editButton.hidden = !currentPlaylist;
+    editButton.textContent = currentPlaylist ? (mine ? '✎ Изменить' : '🗑 Убрать из плеера') : '✎ Изменить';
+    editButton.title = mine ? 'Переименовать или удалить плейлист' : 'Удалить подборку из плеера — треки останутся';
+  }
   $('#clear-search').hidden = !state.search;
   // Селектор всегда показывает фактическую сортировку.
   const select = $('#sort-select');
@@ -3641,9 +3647,32 @@ function editPlaylistDialog(name) {
   });
 }
 
+async function forgetVkPlaylist(name) {
+  const ok = await confirmDialog({
+    title: `Убрать «${name}» из плеера?`,
+    text: 'Треки останутся в «Моей музыке». Подборка пропадёт из списка и перестанет синхронизироваться из ВК. Вернуть её можно будет галочкой в «Подборки для скачивания».',
+    confirm: 'Убрать',
+  });
+  if (!ok) return;
+  const result = await window.musicAPI.removePlaylist(name);
+  if (result?.state !== 'ok') {
+    await confirmDialog({ title: 'Не получилось', text: result?.message || 'Ошибка.', cancel: 'Закрыть', confirm: 'Ок' });
+    return;
+  }
+  state.playlist = null;
+  state.view = 'playlists';
+  await loadLibrary();
+  showToast(`Подборка «${name}» убрана из плеера`);
+}
+
 async function editCurrentPlaylist() {
   const name = state.playlist;
-  if (!name || !playlistInfo(name)?.editable) return;
+  const info = name ? playlistInfo(name) : null;
+  if (!info) return;
+  if (!info.editable) {
+    await forgetVkPlaylist(name);
+    return;
+  }
   const choice = await editPlaylistDialog(name);
   if (!choice) return;
   if (choice.action === 'delete') {

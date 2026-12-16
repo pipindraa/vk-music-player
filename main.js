@@ -229,7 +229,7 @@ async function rememberVkPlaylists(summary) {
     if (!name || !Array.isArray(entry.keys)) continue;
     // Кто владелец и какая обложка — приходит с каждой синхронизацией из ВК.
     // vkId — тот же: по нему подборку узнают после переименования в ВК.
-    const meta = { owner: entry.owner, cover: entry.cover, mine: entry.mine, vkId: entry.vkId };
+    const meta = { owner: entry.owner, cover: entry.cover, mine: entry.mine, vkId: entry.vkId, vkKey: entry.vkKey };
     try {
       if (entry.complete) await store.syncFromVk(name, entry.keys, meta);
       else if (entry.keys.length) await store.ensure(name, { editable: false, keys: entry.keys, meta });
@@ -656,7 +656,7 @@ ipcMain.handle('vk:playlists', async () => {
       state: 'ok',
       playlists: list.map((playlist) => {
         const info = sync.playlistInfo(playlist, list, ownerId);
-        return { ...info, enabled: !off.has(info.key) };
+        return { ...info, enabled: !off.has(info.key) && !off.has(String(info.vkId)) };
       }),
     };
   } catch (error) {
@@ -989,7 +989,22 @@ ipcMain.handle('playlists:rename', async (_event, oldName, newName) => {
 
 ipcMain.handle('playlists:remove', async (_event, name) => {
   try {
-    const result = await (await currentPlaylistStore()).remove(name);
+    const store = await currentPlaylistStore();
+    let result;
+    if (await store.isEditable(name)) {
+      result = await store.remove(name);
+    } else {
+      // Подборка из ВК: убираем плитку и запоминаем её снятой с синхронизации,
+      // иначе автозапуск при следующем старте вернул бы её обратно.
+      result = await store.forget(name);
+      const offKey = result.vkKey || (result.vkId ? String(result.vkId) : '');
+      if (offKey) {
+        const fresh = await readSettings();
+        const off = new Set(Array.isArray(fresh.vkPlaylistsOff) ? fresh.vkPlaylistsOff.map(String) : []);
+        off.add(offKey);
+        await saveSettings({ ...fresh, vkPlaylistsOff: [...off] });
+      }
+    }
     libraryScanCache = { at: 0, path: '', library: null };
     return { state: 'ok', ...result };
   } catch (error) {

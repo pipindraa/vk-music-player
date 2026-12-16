@@ -79,10 +79,11 @@ function normalisePlaylist(item) {
     trackIds: normalizeKeys(item.trackIds || []),
     owner: normalizeOwner(item.owner),
     cover: normalizeCover(item.cover),
-    // Подборка из ВК помнит свой id: по нему её и узнают после переименования.
-    // Без этого название было единственным опознавательным знаком, и смена
-    // названия в ВК плодила вторую плитку, а старая замирала с прошлым составом.
+    // id подборки ВК: по нему подборку узнают после переименования.
+    // vkKey — полный ключ «владелец_подборка» для списка синхронизации:
+    // убранная из плеера подборка не должна вернуться при автозапуске.
     vkId: normalizeVkId(item.vkId),
+    vkKey: String(item.vkKey || '').trim().slice(0, 80),
   };
 }
 
@@ -242,6 +243,19 @@ class PlaylistStore {
     this.cache.playlists = this.cache.playlists.filter((item) => item !== playlist);
     await this.save();
     return { name: playlist.name };
+  }
+
+  // Убрать из плеера любую подборку, включая синхронизированную из ВК.
+  // Файлы музыки не трогаем: пропадает только плитка и состав подборки.
+  // vkId возвращаем, чтобы вызывающий код не дал синхронизации вернуть её.
+  async forget(name) {
+    await this.load();
+    const wanted = String(name || '').trim().toLocaleLowerCase();
+    const playlist = this.cache.playlists.find((item) => item.name.toLocaleLowerCase() === wanted);
+    if (!playlist) throw new PlaylistError('missing', `Плейлиста «${String(name || '').trim()}» больше нет.`);
+    this.cache.playlists = this.cache.playlists.filter((item) => item !== playlist);
+    await this.save();
+    return { name: playlist.name, vkId: playlist.vkId || '', vkKey: playlist.vkKey || '' };
   }
 
   // Добавление по ключам треков: ничего не копируется, файл остаётся один.
@@ -407,6 +421,8 @@ class PlaylistStore {
     // id подборки ВК: по нему подборку узнают после переименования.
     const vkId = normalizeVkId(meta.vkId);
     if (vkId) playlist.vkId = vkId;
+    const vkKey = String(meta.vkKey || '').trim().slice(0, 80);
+    if (vkKey) playlist.vkKey = vkKey;
   }
 }
 

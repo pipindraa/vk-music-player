@@ -391,6 +391,7 @@ class VkSync {
       .filter(Boolean).join(' ').trim();
     return {
       key: `${playlist.owner_id}_${playlist.id}`,
+      vkId: Number.isFinite(Number(playlist.id)) ? Number(playlist.id) : null,
       title: playlist.title || 'Без названия',
       folder: this.folderForPlaylist(playlist.title),
       count: Number(playlist.count) || 0,
@@ -1596,7 +1597,8 @@ class VkSync {
         const info = this.playlistInfo(playlist, list, ownerId);
         // Подборки, которые человек снял галочкой, не трогаем вовсе: не качаем
         // и не обновляем их состав — всё, что уже было в плеере, остаётся.
-        if (excluded.has(info.key)) {
+        // Старые записи могли сохранить только id подборки — понимаем и его.
+        if (excluded.has(info.key) || excluded.has(String(playlist.id))) {
           summary.skippedPlaylists.push({ key: info.key, title: info.title });
           continue;
         }
@@ -1659,6 +1661,9 @@ class VkSync {
           // id подборки ВК: база хранит его, чтобы переименование в ВК не
           // создавало вторую плитку рядом со старой.
           vkId: Number.isFinite(Number(playlist.id)) ? Number(playlist.id) : null,
+          // Полный ключ «владелец_подборка» — по нему подборка узнаётся в
+          // списке синхронизации, даже если её убрали из плеера.
+          vkKey: info.key,
           owner: meta.owner,
           cover: meta.cover,
           mine: meta.mine,
