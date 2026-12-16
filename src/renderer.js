@@ -52,6 +52,7 @@ const state = {
     restoreUrl: null,
     lastSync: null,
     syncing: false,
+    cancelling: false,
     status: '',
   },
   // Открытое меню «Добавить в плейлист» у кнопки «＋».
@@ -2556,6 +2557,8 @@ function setVkUI(patch = {}) {
   const sync = $('#vk-sync');
   const progress = $('#vk-progress');
   const bar = $('#vk-progress-bar');
+  const cancel = $('#vk-sync-cancel');
+  const pick = $('#vk-pick-playlists');
   if (!label) return;
 
   if (!state.vk.hasToken || state.vk.blocked) {
@@ -2608,6 +2611,15 @@ function setVkUI(patch = {}) {
   }
   if (progress) progress.hidden = !state.vk.syncing;
   if (bar) bar.style.width = `${state.vk.percent || 0}%`;
+  // Во время синхронизации главная кнопка превращается в «Остановить».
+  if (cancel) {
+    cancel.hidden = !state.vk.syncing;
+    cancel.disabled = Boolean(state.vk.cancelling);
+    cancel.textContent = state.vk.cancelling ? 'Останавливаю…' : 'Остановить синхронизацию';
+  }
+  if (pick) {
+    pick.hidden = !state.vk.hasToken || state.vk.blocked || state.vk.syncing;
+  }
 }
 
 function openVkModal() {
@@ -2648,8 +2660,8 @@ async function startVkLogin() {
       });
       setTimeout(() => {
         closeVkModal();
-        // Сразу подтягиваем новые треки — это первое, чего ждёт пользователь.
-        runVkSync();
+        // Сразу показываем список подборок: человек сам решает, что качать.
+        openVkPlaylistPicker();
       }, 900);
     } else if (result?.state === 'blocked') {
       // Вход прошёл, но ВК закрыл музыку: показываем это прямо в окне и
@@ -2760,17 +2772,19 @@ function vkSummaryStatus(s = {}) {
   };
 }
 
-async function runVkSync() {
+async function startVkSync(options = {}) {
   // Заблокированный аккаунт: единственное полезное действие — восстановление
   // на сайте ВК. Повторные входы и синхронизации ничего не изменят.
   if (state.vk.blocked) { restoreVkAccess(); return; }
   // Кнопка одна на два состояния: без токена она открывает подключение.
   if (!state.vk.hasToken) { openVkModal(); return; }
-  setVkUI({ syncing: true, percent: 0, status: 'Читаю список «Моей музыки» ВК…' });
-  const result = await window.musicAPI.vkSync();
+  if (state.vk.syncing) return;
+  setVkUI({ syncing: true, cancelling: false, percent: 0, status: 'Читаю список «Моей музыки» ВК…' });
+  const result = await window.musicAPI.vkSync(options);
   if (result?.state === 'blocked') {
     setVkUI({
       syncing: false,
+      cancelling: false,
       blocked: true,
       restoreUrl: result.restoreUrl || null,
       status: '',
@@ -2778,23 +2792,114 @@ async function runVkSync() {
     return;
   }
   if (result?.state === 'no-token') {
-    setVkUI({ hasToken: false, syncing: false, status: '' });
+    setVkUI({ hasToken: false, syncing: false, cancelling: false, status: '' });
     return;
   }
   // Папка ещё не выбрана: это первое, что нужно сделать, иначе качать некуда.
   if (result?.state === 'no-folder') {
-    setVkUI({ syncing: false, status: result.message || 'Сначала выберите папку с музыкой.' });
+    setVkUI({ syncing: false, cancelling: false, status: result.message || 'Сначала выберите папку с музыкой.' });
+    return;
+  }
+  if (result?.state === 'cancelled') {
+    const s = result.summary || {};
+    const done = vkSummaryStatus(s);
+    setVkUI({
+      syncing: false,
+      cancelling: false,
+      percent: 0,
+      status: `Синхронизация остановлена. ${done.status}`,
+      lastSync: done.lastSync,
+    });
+    if (s.downloaded || s.removed) await loadLibrary();
     return;
   }
   if (result?.state === 'error') {
-    setVkUI({ syncing: false, status: `Ошибка: ${result.message}` });
+    setVkUI({ syncing: false, cancelling: false, status: `Ошибка: ${result.message}` });
     return;
   }
   const s = result.summary || {};
   const done = vkSummaryStatus(s);
-  setVkUI({ syncing: false, percent: 100, status: done.status, lastSync: done.lastSync });
+  setVkUI({ syncing: false, cancelling: false, percent: 100, status: done.status, lastSync: done.lastSync });
   // Если что-то появилось на диске — перечитываем библиотеку.
   if (s.downloaded || s.removed) await loadLibrary();
+}
+
+// Выбор подборок перед синхронизацией: «Моя музыка» качается всегда, чужие и
+// свои подборки можно снять галочкой — тогда они останутся как есть.
+let vkPlaylistChoices = [];
+
+function vkPlaylistRowHtml(item, index) {
+  const cover = item.cover
+    ? `<img class="vk-playlist-cover" src="${escapeHtml(item.cover)}" alt="" loading="lazy">`
+    : '<span class="vk-playlist-cover">♫</span>';
+  const owner = item.owner?.name || 'Автор подборки';
+  const meta = `${item.mine ? 'Моя подборка' : owner} · ${item.count} ${pluralTracks(item.count)}`;
+  return `<label class="vk-playlist-row" for="vk-pl-${index}">
+    <input type="checkbox" id="vk-pl-${index}" data-vk-playlist="${escapeHtml(item.key)}"${item.enabled ? ' checked' : ''}>
+    ${cover}
+    <span class="vk-playlist-text"><b>${escapeHtml(item.title)}</b><i>${escapeHtml(meta)}</i></span>
+  </label>`;
+}
+
+function updateVkPlaylistSummary() {
+  const boxes = [...document.querySelectorAll('#vk-playlist-list input[data-vk-playlist]')];
+  const chosen = boxes.filter((box) => box.checked).length;
+  const summary = $('#vk-playlists-summary');
+  if (summary) {
+    summary.textContent = boxes.length
+      ? `Выбрано: ${chosen} из ${boxes.length} + «Моя музыка»`
+      : 'Только «Моя музыка»';
+  }
+  return boxes;
+}
+
+function closeVkPlaylistPicker() {
+  const modal = $('#vk-playlists-modal');
+  if (modal) modal.hidden = true;
+}
+
+async function openVkPlaylistPicker() {
+  if (state.vk.syncing) return;
+  if (state.vk.blocked) { restoreVkAccess(); return; }
+  if (!state.vk.hasToken) { openVkModal(); return; }
+  const modal = $('#vk-playlists-modal');
+  const list = $('#vk-playlist-list');
+  const status = $('#vk-playlists-status');
+  const start = $('#vk-playlists-start');
+  if (!modal || !list) return;
+  vkPlaylistChoices = [];
+  list.innerHTML = '<div class="vk-playlist-empty">Загружаю подборки…</div>';
+  status.textContent = '';
+  status.className = 'modal-status';
+  start.disabled = true;
+  $('#vk-playlists-summary').textContent = '';
+  modal.hidden = false;
+  const result = await window.musicAPI.vkPlaylists?.();
+  if (modal.hidden) return;
+  if (result?.state !== 'ok') {
+    const message = result?.state === 'no-folder'
+      ? (result.message || 'Сначала выберите папку с музыкой.')
+      : result?.message || 'Не удалось получить подборки из ВК. Можно скачать только «Мою музыку».';
+    list.innerHTML = `<div class="vk-playlist-empty">${escapeHtml(message)}</div>`;
+    // Подборки не загрузились (сеть/ВК) — «Мою музыку» всё равно можно качать.
+    start.disabled = result?.state === 'no-token' || result?.state === 'no-folder';
+    return;
+  }
+  vkPlaylistChoices = Array.isArray(result.playlists) ? result.playlists : [];
+  if (!vkPlaylistChoices.length) {
+    list.innerHTML = '<div class="vk-playlist-empty">Подборок в ВК нет — скачается только «Моя музыка».</div>';
+  } else {
+    list.innerHTML = vkPlaylistChoices.map(vkPlaylistRowHtml).join('');
+  }
+  updateVkPlaylistSummary();
+  start.disabled = false;
+}
+
+function startVkSyncFromPicker() {
+  const boxes = [...document.querySelectorAll('#vk-playlist-list input[data-vk-playlist]')];
+  const excludePlaylists = boxes.filter((box) => !box.checked).map((box) => box.dataset.vkPlaylist);
+  closeVkPlaylistPicker();
+  startVkSync({ excludePlaylists });
 }
 
 // Восстановление доступа: открываем форму ВК в системном браузере. Вход при
@@ -2836,8 +2941,37 @@ function bindVkEvents() {
     if (state.vk.hasToken) logoutVk();
     else openVkModal();
   });
-  // Одна кнопка: без токена открывает подключение, с токеном запускает синхронизацию.
-  $('#vk-sync')?.addEventListener('click', runVkSync);
+  // Одна кнопка: без токена открывает подключение, с токеном — список подборок
+  // и запуск синхронизации.
+  $('#vk-sync')?.addEventListener('click', () => {
+    if (state.vk.syncing) return;
+    if (state.vk.blocked) { restoreVkAccess(); return; }
+    if (!state.vk.hasToken) { openVkModal(); return; }
+    openVkPlaylistPicker();
+  });
+  $('#vk-pick-playlists')?.addEventListener('click', openVkPlaylistPicker);
+  $('#vk-sync-cancel')?.addEventListener('click', async () => {
+    if (!state.vk.syncing || state.vk.cancelling) return;
+    setVkUI({ cancelling: true, status: 'Останавливаю синхронизацию…' });
+    await window.musicAPI.vkSyncCancel?.();
+  });
+  $('#vk-playlists-close')?.addEventListener('click', closeVkPlaylistPicker);
+  $('#vk-playlists-cancel')?.addEventListener('click', closeVkPlaylistPicker);
+  $('#vk-playlists-start')?.addEventListener('click', startVkSyncFromPicker);
+  $('#vk-playlists-all')?.addEventListener('click', () => {
+    document.querySelectorAll('#vk-playlist-list input[data-vk-playlist]').forEach((box) => { box.checked = true; });
+    updateVkPlaylistSummary();
+  });
+  $('#vk-playlists-none')?.addEventListener('click', () => {
+    document.querySelectorAll('#vk-playlist-list input[data-vk-playlist]').forEach((box) => { box.checked = false; });
+    updateVkPlaylistSummary();
+  });
+  $('#vk-playlist-list')?.addEventListener('change', (event) => {
+    if (event.target?.matches?.('input[data-vk-playlist]')) updateVkPlaylistSummary();
+  });
+  $('#vk-playlists-modal')?.addEventListener('click', (event) => {
+    if (event.target.id === 'vk-playlists-modal') closeVkPlaylistPicker();
+  });
   $('#vk-login-start')?.addEventListener('click', startVkLogin);
   $('#vk-modal-close')?.addEventListener('click', closeVkModal);
   $('#vk-modal-cancel')?.addEventListener('click', closeVkModal);
@@ -2848,10 +2982,12 @@ function bindVkEvents() {
     if (event.target.id === 'vk-modal') closeVkModal();
   });
   document.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape' && !$('#vk-modal')?.hidden) {
+    if (event.key !== 'Escape') return;
+    if (!$('#vk-modal')?.hidden) {
       closeVkModal();
       window.musicAPI.vkLoginCancel?.();
     }
+    if (!$('#vk-playlists-modal')?.hidden) closeVkPlaylistPicker();
   });
 
   window.musicAPI.onVkLoginStatus?.((payload) => {
@@ -2925,7 +3061,16 @@ function bindVkEvents() {
       // Автозапуск при старте не ждёт ответа в кнопке: без этой ветки статус
       // оставался бы на последней подборке, будто синхронизация не закончилась.
       const done = vkSummaryStatus(payload);
-      setVkUI({ syncing: false, percent: 100, status: done.status, lastSync: done.lastSync });
+      setVkUI({ syncing: false, cancelling: false, percent: 100, status: done.status, lastSync: done.lastSync });
+    } else if (payload.type === 'cancelled') {
+      const done = vkSummaryStatus(payload);
+      setVkUI({
+        syncing: false,
+        cancelling: false,
+        percent: 0,
+        status: `Синхронизация остановлена. ${done.status}`,
+        lastSync: done.lastSync,
+      });
     } else if (payload.type === 'blocked') {
       // ВК закрыл музыку аккаунту: это не ошибка сети и не конец токена.
       setVkUI({

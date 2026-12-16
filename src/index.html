@@ -182,7 +182,9 @@
                 <span class="vk-state-row"><span id="vk-state">Не подключён</span><button class="icon-button vk-gear" id="vk-connect" title="Токен ВК">⚙</button></span>
               </div>
               <div class="vk-meta" id="vk-meta">Добавляйте треки в «Мою музыку» ВК — плеер подхватит их сам.</div>
+              <button class="secondary-button update-btn vk-pick" id="vk-pick-playlists" hidden>Подборки для скачивания</button>
               <button class="primary-button update-btn vk-primary" id="vk-sync">Подключить ВК</button>
+              <button class="secondary-button update-btn vk-cancel" id="vk-sync-cancel" hidden>Остановить синхронизацию</button>
               <div class="update-progress" id="vk-progress" hidden><div class="update-progress-bar" id="vk-progress-bar"></div></div>
             </div>
           </div>
@@ -275,6 +277,32 @@
           </div>
         </div>
       </details>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="vk-playlists-modal" hidden>
+    <div class="modal-card vk-playlists-card" role="dialog" aria-modal="true" aria-labelledby="vk-playlists-title">
+      <div class="modal-head">
+        <div>
+          <div class="eyebrow">СИНХРОНИЗАЦИЯ VK</div>
+          <h2 id="vk-playlists-title">Что скачивать из ВК</h2>
+        </div>
+        <button class="icon-button" id="vk-playlists-close" title="Закрыть">×</button>
+      </div>
+      <p class="modal-text">«Моя музыка» скачивается всегда. Отметьте подборки, которые нужно качать; снятые плеер не тронет — их треки останутся как есть.</p>
+      <div class="vk-playlist-tools">
+        <button class="secondary-button" id="vk-playlists-all" type="button">Выбрать все</button>
+        <button class="secondary-button" id="vk-playlists-none" type="button">Снять все</button>
+        <span class="vk-playlist-summary" id="vk-playlists-summary"></span>
+      </div>
+      <div class="vk-playlist-list" id="vk-playlist-list"><div class="vk-playlist-empty">Загружаю подборки…</div></div>
+      <div class="modal-status" id="vk-playlists-status"></div>
+      <div class="modal-actions">
+        <div class="modal-actions-right">
+          <button class="secondary-button" id="vk-playlists-cancel">Отмена</button>
+          <button class="primary-button" id="vk-playlists-start" disabled>Скачать выбранное</button>
+        </div>
+      </div>
     </div>
   </div>
 

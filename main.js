@@ -35,6 +35,8 @@ let playlistStore = null;
 let updateFeedPrivate = null;
 // Синхронизация идёт в фоне: окно может быть закрыто, результат дописываем в settings.
 let syncJob = null;
+// Кнопка «Остановить»: этим сигналом прерываются запросы и скачивание.
+let syncAbort = null;
 // Вход ВК: окно VK ID + сессия в отдельной партиции куки.
 let vkLogin = null;
 
@@ -241,25 +243,62 @@ async function rememberVkPlaylists(summary) {
   await store.save();
 }
 
-async function runVkSync(options = {}) {
+// Пустой итог остановленной синхронизации (когда прервали ещё до скачивания).
+function cancelledSyncSummary() {
+  return {
+    cancelled: true, total: 0, present: 0, missing: 0, downloaded: 0, covers: 0,
+    removed: 0, failed: [], unverified: [], noUrl: 0, playlists: [],
+    lastSyncAt: new Date().toISOString(),
+  };
+}
+
+async function runVkSync(rawOptions = {}) {
   if (syncJob) return syncJob;
   const settings = await readSettings();
+  // Снятые галочкой подборки хранятся в настройках: автозапуск при старте
+  // тоже должен их пропускать, а не качать всё заново.
+  const options = Array.isArray(rawOptions.excludePlaylists)
+    ? rawOptions
+    : { ...rawOptions, excludePlaylists: Array.isArray(settings.vkPlaylistsOff) ? settings.vkPlaylistsOff : [] };
   // Скачивать некуда: папка ещё не выбрана. Это не ошибка ВК, и подсказка
   // должна вести к выбору папки, а не к повторному входу.
   if (!normalizeLibraryRoot(settings.libraryPath)) {
     return { state: 'no-folder', message: 'Сначала выберите папку с музыкой.' };
   }
-  const resolved = await resolveVkToken();
+  // Кнопка «Остановить» работает с самого начала, даже пока ждём токен ВК.
+  const controller = new AbortController();
+  syncAbort = controller;
+  const signal = controller.signal;
+  const releaseAbort = () => { if (syncAbort === controller) syncAbort = null; };
+  const resolved = await Promise.race([
+    resolveVkToken(),
+    new Promise((resolve) => {
+      if (signal.aborted) resolve(null);
+      else signal.addEventListener('abort', () => resolve(null), { once: true });
+    }),
+  ]);
+  if (signal.aborted || !resolved) {
+    releaseAbort();
+    const summary = cancelledSyncSummary();
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('vk:sync-status', { type: 'cancelled', ...summary });
+    }
+    return { state: 'cancelled', summary };
+  }
   let token = resolved.token;
   // Аккаунт заблокирован: не «нет входа», а «ВК закрыл доступ к музыке».
   if (!token && resolved.blocked) {
+    releaseAbort();
     return {
       state: 'blocked',
       message: resolved.message || 'ВК заблокировал доступ к музыке для этого аккаунта.',
       restoreUrl: resolved.restoreUrl || null,
     };
   }
-  if (!token) return { state: 'no-token' };
+  if (!token) {
+    releaseAbort();
+    return { state: 'no-token' };
+  }
   const sync = createSync(settings.libraryPath);
   // Старые папки подборок убираем и здесь: синхронизация ищет файлы только в
   // «Моей музыке». Иначе после обновления она скачала бы всю библиотеку заново,
@@ -268,12 +307,15 @@ async function runVkSync(options = {}) {
   sync.sizeIndex = null;
   // Подборки запрашиваются по owner_id: без него ВК отдаст только «Мою музыку».
   const ownerId = resolved.userId || null;
+  const syncOptions = { ...options, signal };
   syncJob = (async () => {
     try {
       let summary;
       try {
-        summary = await sync.run(token, { ...options, ownerId });
+        summary = await sync.run(token, { ...syncOptions, ownerId });
       } catch (error) {
+        // Остановка во время получения токена — не повод повторять запрос.
+        if (signal.aborted) throw error;
         // Токен сессии мог истечь между запуском и запросом: обновляем и пробуем
         // ещё раз один раз — пользователю не нужно ничего делать. Блокировку не
         // повторяем: свежий токен того же аккаунта получит тот же отказ.
@@ -281,7 +323,7 @@ async function runVkSync(options = {}) {
         const fresh = await vkLogin.ensureToken({ force: true });
         if (!fresh.ok) throw error;
         token = fresh.token;
-        summary = await sync.run(token, { ...options, ownerId: fresh.userId || ownerId });
+        summary = await sync.run(token, { ...syncOptions, ownerId: fresh.userId || ownerId });
       }
       // Подборки ВК теперь не копия папок, а состав в базе плеера.
       try {
@@ -326,8 +368,15 @@ async function runVkSync(options = {}) {
             : [],
         },
       });
-      return { state: 'ok', summary };
+      return { state: summary.cancelled ? 'cancelled' : 'ok', summary };
     } catch (error) {
+      if (error?.cancelled || signal.aborted) {
+        const summary = cancelledSyncSummary();
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('vk:sync-status', { type: 'cancelled', ...summary });
+        }
+        return { state: 'cancelled', summary };
+      }
       const message = error?.message || String(error);
       // Блокировка аккаунта приходит не при получении токена, а на первом же
       // запросе к музыке. Отдаём её отдельным состоянием, чтобы UI вёл на
@@ -352,6 +401,7 @@ async function runVkSync(options = {}) {
       return { state: 'error', message, code: error?.code ?? null };
     } finally {
       syncJob = null;
+      releaseAbort();
     }
   })();
   return syncJob;
@@ -588,7 +638,47 @@ ipcMain.handle('vk:sync-preview', async () => {
   }
 });
 
-ipcMain.handle('vk:sync', async () => runVkSync({ downloadFiles: true }));
+// Список подборок ВК для выбора перед синхронизацией. Галочка «включена» —
+// подборка не в списке снятых в настройках.
+ipcMain.handle('vk:playlists', async () => {
+  const resolved = await resolveVkToken();
+  if (!resolved.token) return { state: 'no-token' };
+  try {
+    const settings = await readSettings();
+    if (!normalizeLibraryRoot(settings.libraryPath)) {
+      return { state: 'no-folder', message: 'Сначала выберите папку с музыкой.' };
+    }
+    const sync = createSync(settings.libraryPath);
+    const ownerId = resolved.userId || null;
+    const list = await sync.listPlaylists(resolved.token, ownerId);
+    const off = new Set(Array.isArray(settings.vkPlaylistsOff) ? settings.vkPlaylistsOff.map(String) : []);
+    return {
+      state: 'ok',
+      playlists: list.map((playlist) => {
+        const info = sync.playlistInfo(playlist, list, ownerId);
+        return { ...info, enabled: !off.has(info.key) };
+      }),
+    };
+  } catch (error) {
+    return { state: 'error', message: error?.message || String(error) };
+  }
+});
+
+// Остановить идущую синхронизацию: прерываем текущий запрос/скачивание.
+ipcMain.handle('vk:sync-cancel', () => {
+  if (syncAbort) syncAbort.abort();
+  return { state: 'ok', running: Boolean(syncJob) };
+});
+
+ipcMain.handle('vk:sync', async (_event, options = {}) => {
+  let exclude = null;
+  if (Array.isArray(options?.excludePlaylists)) {
+    exclude = [...new Set(options.excludePlaylists.map(String))];
+    const fresh = await readSettings();
+    await saveSettings({ ...fresh, vkPlaylistsOff: exclude });
+  }
+  return runVkSync(exclude ? { downloadFiles: true, excludePlaylists: exclude } : { downloadFiles: true });
+});
 ipcMain.handle('vk:sync-covers', async () => runVkSync({ downloadFiles: false, coverLimit: 60 }));
 
 ipcMain.handle('library:choose', async () => {

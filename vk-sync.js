@@ -56,31 +56,71 @@ class VkError extends Error {
   }
 }
 
-async function fetchWithTimeout(url, options = {}, timeoutMs = REQUEST_TIMEOUT_MS) {
+// Синхронизацию остановил человек. Отдельный класс, чтобы не путать с ошибкой
+// сети: при остановке скачанное сохраняется, а не откатывается.
+class SyncCancelledError extends Error {
+  constructor() {
+    super('Синхронизация остановлена');
+    this.name = 'SyncCancelledError';
+    this.cancelled = true;
+  }
+}
+
+function throwIfCancelled(signal) {
+  if (signal?.aborted) throw new SyncCancelledError();
+}
+
+async function fetchWithTimeout(url, options = {}, timeoutMs = REQUEST_TIMEOUT_MS, signal = null) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const onAbort = () => controller.abort();
+  if (signal) {
+    if (signal.aborted) controller.abort();
+    else signal.addEventListener('abort', onAbort, { once: true });
+  }
   try {
     return await fetch(url, { ...options, signal: controller.signal });
   } finally {
     clearTimeout(timer);
+    if (signal) signal.removeEventListener('abort', onAbort);
   }
 }
 
-async function callApi(method, params, token, baseUrl = API_URL) {
+// Дочитать тело ответа с возможностью остановки: fetch не всегда будит
+// arrayBuffer() при обрыве, если сервер уже прислал часть файла.
+async function readBody(response, signal = null) {
+  if (!signal) return Buffer.from(await response.arrayBuffer());
+  throwIfCancelled(signal);
+  return await new Promise((resolve, reject) => {
+    const onAbort = () => reject(new SyncCancelledError());
+    signal.addEventListener('abort', onAbort, { once: true });
+    response.arrayBuffer().then(
+      (buffer) => { signal.removeEventListener('abort', onAbort); resolve(Buffer.from(buffer)); },
+      (error) => { signal.removeEventListener('abort', onAbort); reject(error); },
+    );
+  });
+}
+
+async function callApi(method, params, token, baseUrl = API_URL, signal = null) {
   const url = new URL(baseUrl + method);
   for (const [key, value] of Object.entries(params || {})) {
     if (value !== undefined && value !== null) url.searchParams.set(key, String(value));
   }
   url.searchParams.set('access_token', token);
   url.searchParams.set('v', API_VERSION);
+  throwIfCancelled(signal);
 
   let response;
   try {
-    response = await fetchWithTimeout(url.toString(), { headers: { 'user-agent': UA } });
+    response = await fetchWithTimeout(url.toString(), { headers: { 'user-agent': UA } }, REQUEST_TIMEOUT_MS, signal);
   } catch (error) {
+    if (signal?.aborted) throw new SyncCancelledError();
     throw new VkError(0, `Нет связи с ВК: ${error?.message || 'запрос не прошёл'}`, method);
   }
-  const text = await response.text();
+  throwIfCancelled(signal);
+  const text = signal
+    ? (await readBody(response, signal)).toString('utf8')
+    : await response.text();
   let data;
   try {
     data = JSON.parse(text);
@@ -281,10 +321,12 @@ class VkSync {
     let reportedCount = null;
     let failed = false;
     for (let offset = 0; offset < MAX_AUDIO;) {
+      throwIfCancelled(this.signal);
       let page;
       try {
-        page = await callApi('audio.get', { count: PAGE_SIZE, offset }, token, this.apiBase);
+        page = await callApi('audio.get', { count: PAGE_SIZE, offset }, token, this.apiBase, this.signal);
       } catch (error) {
+        if (error?.cancelled || this.signal?.aborted) throw new SyncCancelledError();
         failed = true;
         break;
       }
@@ -312,9 +354,10 @@ class VkSync {
     const people = new Map();
     let offset = 0;
     for (let page = 0; page < 20; page += 1) {
+      throwIfCancelled(this.signal);
       const response = await callApi('audio.getPlaylists', {
         owner_id: ownerId, count: PAGE_SIZE, offset, extended: 1, fields: 'photo_200',
-      }, token, this.apiBase);
+      }, token, this.apiBase, this.signal);
       for (const person of Array.isArray(response?.profiles) ? response.profiles : []) {
         people.set(Number(person.id), person);
       }
@@ -334,7 +377,34 @@ class VkSync {
     // Владельцы едут вместе со списком: основной код берёт их по id.
     list.people = people;
     await this.fillMissingOwners(token, list);
+    throwIfCancelled(this.signal);
     return list;
+  }
+
+  // Короткое описание подборки для выбора перед синхронизацией и для интерфейса.
+  playlistInfo(playlist, list, ownerId) {
+    const authorId = Number(playlist.original?.owner_id ?? playlist.owner_id);
+    const author = list?.people?.get(authorId)
+      || (playlist.original ? null : list?.people?.get(playlist.owner_id))
+      || null;
+    const ownerName = [author?.first_name || author?.name, author?.last_name]
+      .filter(Boolean).join(' ').trim();
+    return {
+      key: `${playlist.owner_id}_${playlist.id}`,
+      title: playlist.title || 'Без названия',
+      folder: this.folderForPlaylist(playlist.title),
+      count: Number(playlist.count) || 0,
+      owner: {
+        id: Number.isFinite(authorId) ? authorId : null,
+        name: ownerName || 'Автор подборки',
+        photo: author?.photo_200 || author?.photo_100 || '',
+      },
+      cover: playlist.photo?.photo_600 || playlist.photo?.photo_300
+        || playlist.photo?.photo_270 || playlist.photo_recommended?.photo_600
+        || playlist.photo_recommended?.photo_300 || playlist.photo_recommended?.photo_270
+        || playlist.photo_recommended?.photo_200 || playlist.photo?.photo_200 || '',
+      mine: authorId === Number(ownerId) && !playlist.original,
+    };
   }
 
   // Догрузить авторов, которых ВК не прислал в extended-ответе.
@@ -379,7 +449,7 @@ class VkSync {
       if (groupIds.length) {
         const response = await callApi('groups.getById', {
           group_ids: groupIds.join(','), fields: 'photo_200',
-        }, token, this.apiBase);
+        }, token, this.apiBase, this.signal);
         const groups = Array.isArray(response?.groups) ? response.groups
           : Array.isArray(response) ? response : [];
         for (const group of groups) rememberGroup(group);
@@ -387,7 +457,7 @@ class VkSync {
       if (userIds.length) {
         const response = await callApi('users.get', {
           user_ids: userIds.join(','), fields: 'photo_200',
-        }, token, this.apiBase);
+        }, token, this.apiBase, this.signal);
         for (const person of Array.isArray(response) ? response : []) {
           if (person?.id) people.set(Number(person.id), person);
         }
@@ -406,6 +476,7 @@ class VkSync {
     let reportedCount = null;
     let failed = false;
     for (let offset = 0; offset < MAX_AUDIO;) {
+      throwIfCancelled(this.signal);
       let page;
       try {
         page = await callApi('audio.get', {
@@ -414,8 +485,9 @@ class VkSync {
           access_key: playlist.access_key,
           count: PAGE_SIZE,
           offset,
-        }, token, this.apiBase);
+        }, token, this.apiBase, this.signal);
       } catch (error) {
+        if (error?.cancelled || this.signal?.aborted) throw new SyncCancelledError();
         failed = true;
         break;
       }
@@ -701,6 +773,7 @@ class VkSync {
       return null;
     };
     // Одна песня = один файл, даже если ВК отдаёт её несколькими записями.
+    throwIfCancelled(this.signal);
     const seenUnits = new Set();
     for (const audio of records) {
       const key = audioId(audio);
@@ -761,9 +834,20 @@ class VkSync {
   }
 
   async download(url, targetPath) {
-    const response = await fetchWithTimeout(url, { headers: { 'user-agent': UA } }, DOWNLOAD_TIMEOUT_MS);
+    const signal = this.signal || null;
+    throwIfCancelled(signal);
+    let response;
+    try {
+      response = await fetchWithTimeout(url, { headers: { 'user-agent': UA } }, DOWNLOAD_TIMEOUT_MS, signal);
+    } catch (error) {
+      if (signal?.aborted) throw new SyncCancelledError();
+      throw error;
+    }
+    if (signal?.aborted) throw new SyncCancelledError();
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const buffer = Buffer.from(await response.arrayBuffer());
+    const buffer = await readBody(response, signal);
+    // Файл мог докачаться в момент остановки: на диск его уже не кладём.
+    throwIfCancelled(signal);
     if (buffer.length < 20000) throw new Error('ВК отдал слишком маленький файл');
     await fs.mkdir(path.dirname(targetPath), { recursive: true });
     const tmp = `${targetPath}.part`;
@@ -839,14 +923,15 @@ class VkSync {
     const title = cleanTitle(stripJunk(audio.title), artist) || 'Без названия';
     for (const candidate of candidates) {
       try {
-        const response = await fetchWithTimeout(candidate, { headers: { 'user-agent': UA } }, REQUEST_TIMEOUT_MS * 2);
+        throwIfCancelled(this.signal);
+        const response = await fetchWithTimeout(candidate, { headers: { 'user-agent': UA } }, REQUEST_TIMEOUT_MS * 2, this.signal);
         if (!response.ok) continue;
         const type = response.headers.get('content-type') || '';
         if (!/^image\//.test(type)) continue;
         // Обложку, выбранную человеком вручную, ВК не перезаписывает: это его
         // решение, а не «устаревшая картинка».
         if (this.coverCache.isManual && await this.coverCache.isManual(artist, title)) return true;
-        const buffer = Buffer.from(await response.arrayBuffer());
+        const buffer = await readBody(response, this.signal);
         const saved = await this.coverCache.put(artist, title, buffer, {
           artist,
           title,
@@ -854,7 +939,10 @@ class VkSync {
           source: 'vk',
         });
         return Boolean(saved);
-      } catch { /* пробуем следующий размер */ }
+      } catch (error) {
+        if (error?.cancelled || this.signal?.aborted) throw new SyncCancelledError();
+        /* пробуем следующий размер */
+      }
     }
     return false;
   }
@@ -868,6 +956,7 @@ class VkSync {
     let skipped = 0;
     const worker = async () => {
       while (cursor < prepared.length) {
+        throwIfCancelled(this.signal);
         const item = prepared[cursor];
         cursor += 1;
         // Порядок: превью ВК → каталоги iTunes/Deezer (общий кэш плеера).
@@ -908,7 +997,13 @@ class VkSync {
     // или исчезнуть. Устаревший список заставил бы качать уже скачанное.
     this.libraryFiles = null;
     this.libraryFilesRoot = null;
-    this.running = this.#run(token, options).finally(() => { this.running = null; });
+    // Сигнал остановки живёт весь прогон: по нему прерываются запросы к ВК
+    // и скачивание файлов.
+    this.signal = options.signal || null;
+    this.running = this.#run(token, options).finally(() => {
+      this.running = null;
+      this.signal = null;
+    });
     return this.running;
   }
 
@@ -919,6 +1014,7 @@ class VkSync {
   // shared=true означает, что папка общая с библиотекой: удалять из неё файлы
   // по составу подборки нельзя, иначе трек пропал бы из «Моей музыки».
   async #syncFolder({ records, directory, remembered, managed, durations = {}, pending = null, downloadFiles, coverLimit, label, summary, shared = false, existingMeta = null, deletedKeys = null }) {
+    throwIfCancelled(this.signal);
     const local = {
       records: sortByDate(records),
       present: [],
@@ -1073,6 +1169,7 @@ class VkSync {
       nameOwners.set(name, audioId(owner));
     }
     for (const audio of unique) {
+      throwIfCancelled(this.signal);
       const key = audioId(audio);
       const artist = audio.artist || '';
       const title = audio.title || '';
@@ -1257,6 +1354,7 @@ class VkSync {
     if (downloadFiles) {
       const withoutUrl = new Set(local.missing.filter((item) => !item.audio.url).map((item) => item.key));
       for (let index = 0; index < local.missing.length; index += 1) {
+        throwIfCancelled(this.signal);
         const item = local.missing[index];
         this.emit({
           type: 'progress',
@@ -1305,6 +1403,9 @@ class VkSync {
           downloaded.push({ ...item, file: name });
           await this.persist();
         } catch (error) {
+          // Остановка — не ошибка файла: выходим из цикла сразу, уже
+          // скачанное остаётся на диске и в памяти.
+          if (error?.cancelled || this.signal?.aborted) throw error?.cancelled ? error : new SyncCancelledError();
           summary.failed.push({ artist: item.artist, title: item.title, reason: error.message, playlist: label || null });
           this.emit({ type: 'failed', artist: item.artist, title: item.title, reason: error.message, playlist: label || null });
         }
@@ -1378,10 +1479,12 @@ class VkSync {
     return { plan: local, downloaded };
   }
 
-  async #run(token, { downloadFiles = true, coverLimit = 24, ownerId = null, playlists = true } = {}) {
+  async #run(token, { downloadFiles = true, coverLimit = 24, ownerId = null, playlists = true, excludePlaylists = [] } = {}) {
     const state = await this.loadState();
     this.emit({ type: 'start' });
+    throwIfCancelled(this.signal);
     const records = await this.listAudio(token);
+    throwIfCancelled(this.signal);
     // Песни, удалённые человеком: их не качаем. Запрет действует, пока файла
     // с тем же ключом нет на диске: вернули файл из «Восстановленных» —
     // песня снова обычная и встаёт на своё место в порядке ВК.
@@ -1417,9 +1520,12 @@ class VkSync {
       unverified: [],
       noUrl: 0,
       playlists: [],
+      skippedPlaylists: [],
       lastSyncAt: new Date().toISOString(),
     };
+    const excluded = new Set(Array.isArray(excludePlaylists) ? excludePlaylists.map(String) : []);
 
+    try {
     const myMusic = await this.#syncFolder({
       records,
       directory: this.targetDir,
@@ -1477,45 +1583,25 @@ class VkSync {
     // записывается в базу против её названия. Отдельных папок больше нет:
     // один трек — один файл, сколько бы подборок его ни содержали.
     if (playlists && ownerId) {
+      throwIfCancelled(this.signal);
       let list = [];
       try {
         list = await this.listPlaylists(token, ownerId);
       } catch (error) {
+        if (error?.cancelled || this.signal?.aborted) throw error;
         summary.playlistError = error?.message || String(error);
       }
       for (const playlist of list) {
-        const folder = this.folderForPlaylist(playlist.title);
-        // Владелец и обложка — для интерфейса: он показывает, чья это подборка
-        // и как она выглядит в ВК, вместо случайной обложки первого трека.
-        //
-        // У сохранённой чужой подборки owner_id — это сам пользователь, а
-        // настоящий автор лежит в original.owner_id. Поэтому имя берём по
-        // original (если он есть), иначе по owner_id.
-        const authorId = Number(playlist.original?.owner_id ?? playlist.owner_id);
-        // Запасной вариант — только для своей подборки: если автора чужой нет
-        // в списке, подставлять себя было бы враньём.
-        const author = list.people?.get(authorId)
-          || (playlist.original ? null : list.people?.get(playlist.owner_id))
-          || null;
-        const ownerName = [author?.first_name || author?.name, author?.last_name]
-          .filter(Boolean).join(' ').trim();
-        const meta = {
-          owner: {
-            id: Number.isFinite(authorId) ? authorId : null,
-            // Безымянных/удалённых авторов ВК отдаёт без имени: вместо пустой
-            // подписи пишем понятное «Автор подборки», а не «Из ВК».
-            name: ownerName || 'Автор подборки',
-            photo: author?.photo_200 || author?.photo_100 || '',
-          },
-          cover: playlist.photo?.photo_600 || playlist.photo?.photo_300
-            || playlist.photo?.photo_270 || playlist.photo_recommended?.photo_600
-            || playlist.photo_recommended?.photo_300 || playlist.photo_recommended?.photo_270
-            || playlist.photo_recommended?.photo_200 || playlist.photo?.photo_200 || '',
-          // Свои — те, чей автор совпадает с аккаунтом, с которого идёт синк.
-          // Сохранённая чужая подборка хоть и принадлежит пользователю, но
-          // редактировать её он не может.
-          mine: authorId === ownerId && !playlist.original,
-        };
+        throwIfCancelled(this.signal);
+        const info = this.playlistInfo(playlist, list, ownerId);
+        // Подборки, которые человек снял галочкой, не трогаем вовсе: не качаем
+        // и не обновляем их состав — всё, что уже было в плеере, остаётся.
+        if (excluded.has(info.key)) {
+          summary.skippedPlaylists.push({ key: info.key, title: info.title });
+          continue;
+        }
+        const folder = info.folder;
+        const meta = { owner: info.owner, cover: info.cover, mine: info.mine };
         // directory — общая папка музыки; folder остаётся ключом памяти, чтобы
         // прошлые прогоны не пришлось сбрасывать.
         const directory = this.targetDir;
@@ -1541,6 +1627,7 @@ class VkSync {
         const pendingKeys = { get keys() { return state.pending.playlists[folder] || ''; }, set keys(v) { state.pending.playlists[folder] = v; } };
         let synced = null;
         try {
+          throwIfCancelled(this.signal);
           synced = await this.#syncFolder({
             records: items,
             directory,
@@ -1557,8 +1644,10 @@ class VkSync {
             deletedKeys,
           });
         } catch (error) {
+          if (error?.cancelled || this.signal?.aborted) throw error;
           summary.failed.push({ artist: '', title: playlist.title, reason: error?.message || String(error), playlist: folder });
         }
+        throwIfCancelled(this.signal);
         // Состав подборки в базу: ключи считаются из самих записей ВК, поэтому
         // не зависят от того, скачался файл или нет.
         const keys = [...new Set(items.map((item) => keyOf(item.artist, item.title)).filter(Boolean))];
@@ -1596,6 +1685,20 @@ class VkSync {
 
     this.emit({ type: 'done', ...summary });
     return summary;
+    } catch (error) {
+      if (!error?.cancelled) throw error;
+      // Остановка по кнопке: не теряем уже скачанное — память и порядок
+      // сохраняем, интерфейсу говорим «остановлено».
+      summary.cancelled = true;
+      state.lastSyncAt = summary.lastSyncAt;
+      state.lastError = summary.failed.length
+        ? `Не скачалось: ${summary.failed.length}`
+        : null;
+      await this.persist();
+      await this.writeOrder(state.order);
+      this.emit({ type: 'cancelled', ...summary });
+      return summary;
+    }
   }
 
   // Сверка «список ВК против диска»: смотрим только реально существующие имена.

@@ -206,6 +206,24 @@ body.light { color-scheme:light; --bg:#edf1f7; --panel:#fff; --panel-2:#f0f3f8; 
 .vk-state-row{display:flex;align-items:center;gap:2px}
 .vk-gear{font-size:13px;padding:0 4px;line-height:1}
 .vk-primary{width:100%}
+.vk-pick,.vk-cancel{width:100%;margin-top:6px}
+/* Выбор подборок перед синхронизацией: список с галочками, как в окне добавления треков. */
+.vk-playlists-card{width:min(620px,100%);display:flex;flex-direction:column;max-height:min(86vh,760px)}
+.vk-playlist-tools{display:flex;align-items:center;gap:8px;margin:0 0 10px}
+.vk-playlist-summary{margin-left:auto;color:var(--muted);font-size:12px}
+.vk-playlist-list{flex:1;min-height:120px;max-height:340px;overflow:auto;border:1px solid var(--line);border-radius:12px;background:rgba(255,255,255,.02);padding:4px;margin-bottom:12px}
+.light .vk-playlist-list{background:rgba(24,39,66,.03)}
+.vk-playlist-row{display:flex;align-items:center;gap:10px;padding:8px 9px;border-radius:9px;cursor:pointer}
+.vk-playlist-row:hover{background:rgba(255,255,255,.05)}
+.light .vk-playlist-row:hover{background:rgba(24,39,66,.04)}
+.vk-playlist-row input{accent-color:var(--accent);flex:none;width:16px;height:16px}
+.vk-playlist-cover{width:34px;height:34px;border-radius:8px;flex:none;object-fit:cover;background:rgba(255,255,255,.06);display:grid;place-items:center;font-size:15px;color:var(--muted)}
+.vk-playlist-text{flex:1;min-width:0;display:block}
+.vk-playlist-text b,.vk-playlist-text i{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-style:normal}
+.vk-playlist-text b{font-weight:500;font-size:13px}
+.vk-playlist-text i{color:var(--muted);font-size:11px;margin-top:1px}
+.vk-playlist-count{color:var(--muted-2);font-size:11px;flex:none}
+.vk-playlist-empty{color:var(--muted);text-align:center;padding:26px 12px;font-size:13px}
 
 .update-badge{font-size:10px;line-height:1;color:var(--muted-2);padding:0 2px}
 .update-badge.on{color:#7fd7a2}
