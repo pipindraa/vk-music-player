@@ -435,9 +435,11 @@ function updateHeader(tracks) {
   // чтобы не обещать того, что плеер не станет делать.
   const addButton = $('#playlist-add');
   const editButton = $('#playlist-edit');
+  const purgeButton = $('#playlist-purge');
   const currentPlaylist = state.playlist ? playlistInfo(state.playlist) : null;
   const mine = Boolean(currentPlaylist?.editable);
   if (addButton) addButton.hidden = !mine;
+  if (purgeButton) purgeButton.hidden = !currentPlaylist;
   // Свою подборку можно переименовать и удалить, подборку из ВК — убрать из
   // плеера (треки останутся в «Моей музыке», синхронизация её больше не вернёт).
   if (editButton) {
@@ -3647,6 +3649,97 @@ function editPlaylistDialog(name) {
   });
 }
 
+// Полное удаление подборки: сама подборка убирается из плеера, а скачанные
+// ради неё файлы переезжают в «Восстановленные». Трек не трогаем, если он
+// нужен «Моей музыке» или другой подборке.
+async function purgeCurrentPlaylist() {
+  const name = state.playlist;
+  const info = name ? playlistInfo(name) : null;
+  if (!name || !info) return;
+  const tracks = uniqueTracks().filter((track) => (track.playlists || []).includes(name));
+  // Что останется, если подборки не будет: «Моя музыка» или другая подборка.
+  const keepKeys = new Set();
+  for (const track of uniqueTracks()) {
+    if (!track.key) continue;
+    if (track.inMyMusic !== false) keepKeys.add(track.key);
+    if ((track.playlists || []).some((other) => other !== name)) keepKeys.add(track.key);
+  }
+  const doomed = tracks.filter((track) => track.key && !keepKeys.has(track.key) && track.filePath);
+  const doomedKeys = new Set(doomed.map((track) => track.key));
+  // Все файлы этих песен (включая копии-версии), чтобы не осталось сирот.
+  const files = (state.library?.tracks || [])
+    .filter((row) => row.filePath && row.key && doomedKeys.has(row.key))
+    .map((row) => row.filePath);
+  const uniqueFiles = [...new Set(files)];
+  // Удалять нечего — все треки есть в других местах: убираем только подборку.
+  if (!uniqueFiles.length) {
+    const ok = await confirmDialog({
+      title: `Убрать «${name}» из плеера?`,
+      text: 'Все её треки есть в «Моей музыке» или других подборках, поэтому файлы останутся на месте.',
+      hint: info.editable ? '' : 'Подборка перестанет синхронизироваться из ВК.',
+      confirm: 'Убрать',
+    });
+    if (!ok) return;
+    const result = await window.musicAPI.removePlaylist(name);
+    if (result?.state !== 'ok') {
+      await confirmDialog({ title: 'Не получилось', text: result?.message || 'Ошибка.', cancel: 'Закрыть', confirm: 'Ок' });
+      return;
+    }
+    state.playlist = null;
+    state.view = 'playlists';
+    await loadLibrary();
+    showToast(`Подборка «${name}» убрана из плеера`);
+    return;
+  }
+  const ok = await confirmDialog({
+    title: `Удалить «${name}» вместе с треками?`,
+    text: `Подборка пропадёт из плеера, а ${uniqueFiles.length} ${pluralBy(uniqueFiles.length, 'файл', 'файла', 'файлов')} ${uniqueFiles.length === 1 ? 'переедет' : 'переедут'} в «Восстановленные» рядом с музыкой.`,
+    hint: 'Треки, которые есть в «Моей музыке» или в других подборках, останутся на месте. Файлы не стираются безвозвратно — их можно вернуть проводником.',
+    confirm: 'Удалить всё',
+  });
+  if (!ok) return;
+  const result = await window.musicAPI.removePlaylist(name);
+  if (result?.state !== 'ok') {
+    await confirmDialog({ title: 'Не получилось', text: result?.message || 'Ошибка.', cancel: 'Закрыть', confirm: 'Ок' });
+    return;
+  }
+  let removedFiles = 0;
+  let failed = 0;
+  for (const track of doomed) {
+    const filePaths = (state.library?.tracks || [])
+      .filter((row) => row.key === track.key && row.filePath)
+      .map((row) => row.filePath);
+    const playing = state.current && (state.current.key === track.key);
+    if (playing) { audio.pause(); audio.removeAttribute('src'); audio.load(); }
+    for (const filePath of [...new Set(filePaths)]) {
+      const res = await window.musicAPI.deleteTrack(filePath, track.key)
+        .catch((error) => ({ state: 'error', message: error.message }));
+      if (res?.state === 'ok') removedFiles += 1;
+      else failed += 1;
+    }
+    if (playing) {
+      state.current = null;
+      $('#current-title').textContent = 'Ничего не играет';
+      $('#current-artist').textContent = '';
+      $('#toggle-play').textContent = '▶';
+    }
+  }
+  // Удалённых песен не должно остаться ни в очереди, ни в «Недавно слушанных».
+  state.recent = state.recent.filter((ref) => !doomedKeys.has(ref));
+  localStorage.setItem('recentTracks', JSON.stringify(state.recent));
+  state.queue = [];
+  try {
+    const saved = JSON.parse(localStorage.getItem('lastTrack') || 'null');
+    if (saved && doomedKeys.has(saved.key)) localStorage.removeItem('lastTrack');
+  } catch { /* испорченное значение не мешает */ }
+  state.playlist = null;
+  state.view = 'playlists';
+  await loadLibrary();
+  showToast(failed
+    ? `Подборка «${name}» удалена, но ${failed} ${pluralBy(failed, 'файл', 'файла', 'файлов')} не удалось убрать`
+    : `Подборка «${name}» удалена вместе с треками — они в «Восстановленных»`);
+}
+
 async function forgetVkPlaylist(name) {
   const ok = await confirmDialog({
     title: `Убрать «${name}» из плеера?`,
@@ -3706,6 +3799,7 @@ async function editCurrentPlaylist() {
 function bindPlaylistEvents() {
   $('#playlist-add')?.addEventListener('click', () => openPlaylistModal());
   $('#playlist-edit')?.addEventListener('click', editCurrentPlaylist);
+  $('#playlist-purge')?.addEventListener('click', purgeCurrentPlaylist);
   $('#playlist-create')?.addEventListener('click', createPlaylistPrompt);
   $('#playlist-new-inline')?.addEventListener('click', createPlaylistPrompt);
   $('#playlist-new-confirm')?.addEventListener('click', submitNewPlaylist);
