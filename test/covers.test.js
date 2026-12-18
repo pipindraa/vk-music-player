@@ -325,3 +325,61 @@ test('«вернуть автоматическую» убирает и карт
   await fs.rm(dir, { recursive: true, force: true });
 });
 
+// Синхронизация с ВК сохраняла обложку без расширения, и в имени файла
+// появлялось «undefined»: протокол отвечал 404, в плеере была битая картинка.
+test('обложка из ВК без расширения сохраняется как .jpg, а не undefined', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vk-covers-'));
+  const cache = new CoverCache(dir);
+  const saved = await cache.put('nyan.mp3', 'Меч', Buffer.alloc(4096, 0xff), { source: 'vk' });
+  assert.ok(saved);
+  assert.ok(saved.file.endsWith('.jpg'));
+  const key = CoverCache.key('nyan.mp3', 'Меч');
+  const entry = JSON.parse(await fs.readFile(path.join(dir, 'index.json'), 'utf8'))[key];
+  assert.equal(entry.file, `${key}.jpg`);
+  await fs.rm(dir, { recursive: true, force: true });
+});
+
+test('испорченная запись кэша с суффиксом undefined лечится при загрузке', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vk-covers-'));
+  const key = CoverCache.key('nyan.mp3', 'Меч');
+  const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(4096, 1)]);
+  await fs.writeFile(path.join(dir, `${key}undefined`), jpeg);
+  await fs.writeFile(
+    path.join(dir, 'index.json'),
+    JSON.stringify({ [key]: { file: `${key}undefined`, artist: 'nyan.mp3', title: 'Меч', album: '', source: 'vk' } }),
+    'utf8',
+  );
+  const cache = new CoverCache(dir);
+  const hit = await cache.peek('nyan.mp3', 'Меч');
+  assert.ok(hit);
+  assert.equal(path.basename(hit.file), `${key}.jpg`);
+  await fs.access(path.join(dir, `${key}.jpg`));
+  await assert.rejects(() => fs.access(path.join(dir, `${key}undefined`)));
+  const stored = JSON.parse(await fs.readFile(path.join(dir, 'index.json'), 'utf8'));
+  assert.equal(stored[key].file, `${key}.jpg`);
+  await fs.rm(dir, { recursive: true, force: true });
+});
+
+test('параллельные запросы обложек при старте видят уже вылеченную запись', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vk-covers-'));
+  const key = CoverCache.key('nyan.mp3', 'Меч');
+  const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(4096, 1)]);
+  await fs.writeFile(path.join(dir, `${key}undefined`), jpeg);
+  await fs.writeFile(
+    path.join(dir, 'index.json'),
+    JSON.stringify({ [key]: { file: `${key}undefined`, artist: 'nyan.mp3', title: 'Меч', album: '', source: 'vk' } }),
+    'utf8',
+  );
+  const cache = new CoverCache(dir);
+  const hits = await Promise.all([
+    cache.peek('nyan.mp3', 'Меч'),
+    cache.peek('nyan.mp3', 'Меч'),
+    cache.peek('nyan.mp3', 'Меч'),
+  ]);
+  for (const hit of hits) {
+    assert.ok(hit);
+    assert.equal(path.basename(hit.file), `${key}.jpg`);
+  }
+  await fs.rm(dir, { recursive: true, force: true });
+});
+

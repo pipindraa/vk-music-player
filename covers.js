@@ -481,12 +481,66 @@ class CoverCache {
 
   async load() {
     if (this.index) return this.index;
+    // Индекс грузится и лечится один раз: параллельные запросы обложек при
+    // старте ждут один и тот же загрузчик и не видят недоделанный индекс.
+    if (!this.loading) {
+      this.loading = this.#load().catch((error) => {
+        this.loading = null;
+        throw error;
+      });
+    }
+    return this.loading;
+  }
+
+  async #load() {
     try {
       this.index = JSON.parse(await fs.readFile(this.indexPath, 'utf8'));
     } catch {
       this.index = {};
     }
+    await this.#repair(this.index);
     return this.index;
+  }
+
+  // Старый баг сохранял обложки из ВК с именем «<ключ>undefined»: протокол
+  // такие имена не отдаёт, и в плеере была битая картинка. Лечим кэш при
+  // загрузке: определяем формат по содержимому и переименовываем файл.
+  // Если файла нет — запись просто удаляем, обложка скачается заново.
+  async #repair(index) {
+    let dirty = false;
+    for (const [key, entry] of Object.entries(index)) {
+      if (!entry || typeof entry.file !== 'string') {
+        delete index[key];
+        dirty = true;
+        continue;
+      }
+      if (!/undefined$/i.test(entry.file)) continue;
+      const base = String(key).replace(/[^a-z0-9_-]/gi, '');
+      const broken = path.join(this.directory, path.basename(entry.file));
+      try {
+        if (!base) throw new Error('непонятный ключ');
+        const buffer = await fs.readFile(broken);
+        const head = buffer.subarray(0, 16);
+        let ext = '.jpg';
+        if (head.length >= 8 && head.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) ext = '.png';
+        else if (head.subarray(0, 4).toString('latin1') === 'RIFF' && head.subarray(8, 12).toString('latin1') === 'WEBP') ext = '.webp';
+        else if (/^GIF8[79]a$/.test(head.subarray(0, 6).toString('latin1'))) ext = '.gif';
+        else if (head[0] === 0x42 && head[1] === 0x4d) ext = '.bmp';
+        else if (!(head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff)) throw new Error('не картинка');
+        const fixed = `${base}${ext}`;
+        const target = path.join(this.directory, fixed);
+        if (path.resolve(target) !== path.resolve(broken)) {
+          await fs.rm(target, { force: true }).catch(() => {});
+          await fs.rename(broken, target);
+        }
+        entry.file = fixed;
+        dirty = true;
+      } catch {
+        delete index[key];
+        dirty = true;
+      }
+    }
+    if (dirty) await this.persist().catch(() => {});
   }
 
   async loadMisses() {
@@ -553,7 +607,8 @@ class CoverCache {
     const index = await this.load();
     const key = CoverCache.key(artist, title);
     await fs.mkdir(this.directory, { recursive: true });
-    const ext = String(meta.ext || '.jpg').match(/^\.[a-z0-9]{2,5}$/i) ? String(meta.ext).toLowerCase() : '.jpg';
+    const chosen = String(meta.ext || '.jpg').toLowerCase();
+    const ext = /^\.[a-z0-9]{2,5}$/.test(chosen) ? chosen : '.jpg';
     const file = `${key}${ext}`;
     const target = path.join(this.directory, file);
     // Старая картинка под этим ключом могла иметь другое расширение: иначе она

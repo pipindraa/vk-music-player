@@ -32,6 +32,9 @@ const state = {
   contextNatural: [],
   contextShuffled: false,
   shuffle: localStorage.getItem('shuffle') === '1',
+  // Повтор: off — не повторять, all — повторять весь список по кругу,
+  // one — крутить один и тот же трек.
+  repeat: ['all', 'one'].includes(localStorage.getItem('repeatMode')) ? localStorage.getItem('repeatMode') : 'off',
   recent: JSON.parse(localStorage.getItem('recentTracks') || '[]'),
   // Период для «Вашего топа» на главной: неделя, месяц или всё время.
   playRange: localStorage.getItem('playRange') || 'week',
@@ -1694,7 +1697,38 @@ function setShuffle(enabled, { silent = false } = {}) {
   rebuildQueue();
 }
 
-function nextTrack(direction = 1) {
+const REPEAT_TITLES = {
+  off: 'Повтор выключен',
+  all: 'Повтор всего списка',
+  one: 'Повтор одного трека',
+};
+
+function renderRepeatButton() {
+  const button = $('#repeat-toggle');
+  if (!button) return;
+  const mode = state.repeat;
+  button.dataset.mode = mode;
+  button.classList.toggle('active', mode !== 'off');
+  button.title = REPEAT_TITLES[mode];
+  button.setAttribute('aria-label', REPEAT_TITLES[mode]);
+  button.setAttribute('aria-pressed', String(mode !== 'off'));
+}
+
+// Клик переключает по кругу: выключен → весь список → один трек → выключен.
+// Так же это устроено в ВК и на других площадках.
+function cycleRepeat() {
+  const order = { off: 'all', all: 'one', one: 'off' };
+  setRepeat(order[state.repeat] || 'all');
+}
+
+function setRepeat(mode, { silent = false } = {}) {
+  state.repeat = ['all', 'one'].includes(mode) ? mode : 'off';
+  localStorage.setItem('repeatMode', state.repeat);
+  renderRepeatButton();
+  if (!silent) showToast(REPEAT_TITLES[state.repeat]);
+}
+
+function nextTrack(direction = 1, { auto = false } = {}) {
   const source = state.contextTracks.length ? state.contextTracks : visibleTracks();
   if (!source.length) return;
   const index = source.findIndex((track) => track.id === state.current?.id);
@@ -1703,7 +1737,17 @@ function nextTrack(direction = 1) {
     startTrack(source[0]);
     return;
   }
-  startTrack(source[(index + direction + source.length) % source.length]);
+  const next = index + direction;
+  // Список кончился, а повтор выключен: останавливаемся на последнем треке,
+  // а не прыгаем молча в начало.
+  if (auto && direction > 0 && next >= source.length && state.repeat === 'off') {
+    audio.pause();
+    audio.currentTime = 0;
+    $('#toggle-play').textContent = '▶';
+    markPlayingRow();
+    return;
+  }
+  startTrack(source[(next + source.length) % source.length]);
 }
 
 // ---- Маленький плеер ------------------------------------------------------
@@ -1913,6 +1957,7 @@ $('#clear-search').addEventListener('click', () => {
 $('#play-all').addEventListener('click', () => playCollection(visibleTracks()));
 $('#shuffle-all').addEventListener('click', () => { setShuffle(true); playCollection(visibleTracks(), true); });
 $('#shuffle-toggle').addEventListener('click', () => setShuffle(!state.shuffle));
+$('#repeat-toggle').addEventListener('click', cycleRepeat);
 $('#toggle-play').addEventListener('click', () => {
   if (!state.current) return playCollection(visibleTracks());
   // Восстановленный последний трек ещё не загружен в <audio>: запускаем его.
@@ -2263,7 +2308,17 @@ document.addEventListener('keydown', (event) => {
 });
 audio.addEventListener('play', () => { $('#toggle-play').textContent = '❚❚'; markPlayingRow(); });
 audio.addEventListener('pause', () => { $('#toggle-play').textContent = '▶'; markPlayingRow(); });
-audio.addEventListener('ended', () => nextTrack(1));
+audio.addEventListener('ended', () => {
+  // Повтор одного трека: тот же файл с начала, список не трогаем.
+  if (state.repeat === 'one' && state.current) {
+    audio.currentTime = 0;
+    applyGain(state.current, true);
+    audio.play().catch(() => {});
+    logPlay(state.current);
+    return;
+  }
+  nextTrack(1, { auto: true });
+});
 audio.addEventListener('loadedmetadata', () => { $('#total-time').textContent = formatTime(audio.duration); $('#progress').value = 0; });
 audio.addEventListener('timeupdate', () => {
   $('#current-time').textContent = formatTime(audio.currentTime);
@@ -2384,6 +2439,7 @@ $('#custom-theme-modal')?.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') closeCustomThemeModal();
 });
 setShuffle(state.shuffle, { silent: true });
+renderRepeatButton();
 
 let updateState = { state: 'idle', version: null, percent: 0, hasToken: false };
 

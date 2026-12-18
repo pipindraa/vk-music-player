@@ -241,6 +241,15 @@
         <button class="player-button" id="previous-track" title="Предыдущий (Ctrl+←)">⏮</button>
         <button class="play-button" id="toggle-play" title="Воспроизвести (Пробел)">▶</button>
         <button class="player-button" id="next-track" title="Следующий (Ctrl+→)">⏭</button>
+        <button class="player-button repeat-button" id="repeat-toggle" title="Повтор выключен" aria-label="Повтор" data-mode="off">
+          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M17 2l4 4-4 4"></path>
+            <path d="M3 11v-1a4 4 0 0 1 4-4h14"></path>
+            <path d="M7 22l-4-4 4-4"></path>
+            <path d="M21 13v1a4 4 0 0 1-4 4H3"></path>
+          </svg>
+          <span class="repeat-one" aria-hidden="true">1</span>
+        </button>
         <button class="player-button mini-queue-toggle" id="mini-queue-toggle" title="Очередь">☰</button>
       </div>
       <div class="progress-wrap"><span id="current-time">0:00</span><input id="progress" type="range" min="0" max="100" value="0"><span id="total-time">0:00</span></div>
