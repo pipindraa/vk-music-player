@@ -24,6 +24,8 @@ contextBridge.exposeInMainWorld('musicAPI', {
   createPlaylist: (name) => ipcRenderer.invoke('playlists:create', name),
   renamePlaylist: (oldName, newName) => ipcRenderer.invoke('playlists:rename', oldName, newName),
   removePlaylist: (name) => ipcRenderer.invoke('playlists:remove', name),
+  reorderPlaylists: (names) => ipcRenderer.invoke('playlists:reorder', names),
+  getKnownDurations: () => ipcRenderer.invoke('stats:durations'),
   addToPlaylist: (name, keys) => ipcRenderer.invoke('playlists:add', name, keys),
   pickAudioFiles: () => ipcRenderer.invoke('playlists:pick-files'),
   addFilesToPlaylist: (name, filePaths) => ipcRenderer.invoke('playlists:add-files', name, filePaths),

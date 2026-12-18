@@ -258,6 +258,33 @@ class PlaylistStore {
     return { name: playlist.name, vkId: playlist.vkId || '', vkKey: playlist.vkKey || '' };
   }
 
+  // Порядок плиток в плеере: человек сам решает, какая подборка первая.
+  // В списке имён могут прийти только показанные подборки; остальные
+  // (например, только что появившаяся из ВК) встают в конец как были.
+  async reorder(names) {
+    await this.load();
+    const wanted = [];
+    for (const value of Array.isArray(names) ? names : []) {
+      const name = String(value || '').trim().toLocaleLowerCase();
+      if (!name || wanted.includes(name)) continue;
+      wanted.push(name);
+    }
+    const byName = new Map(this.cache.playlists.map((item) => [item.name.toLocaleLowerCase(), item]));
+    const ordered = [];
+    for (const name of wanted) {
+      const playlist = byName.get(name);
+      if (playlist) { ordered.push(playlist); byName.delete(name); }
+    }
+    const rest = this.cache.playlists.filter((item) => !ordered.includes(item));
+    const next = [...ordered, ...rest];
+    const changed = next.some((item, index) => item !== this.cache.playlists[index]);
+    if (changed) {
+      this.cache.playlists = next;
+      await this.save();
+    }
+    return { changed, order: next.map((item) => item.name) };
+  }
+
   // Добавление по ключам треков: ничего не копируется, файл остаётся один.
   async addKeys(name, keys) {
     const playlist = await this.requireEditable(name);

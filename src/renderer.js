@@ -38,6 +38,10 @@ const state = {
   recent: JSON.parse(localStorage.getItem('recentTracks') || '[]'),
   // Период для «Вашего топа» на главной: неделя, месяц или всё время.
   playRange: localStorage.getItem('playRange') || 'week',
+  // Выбранный год на странице «Итоги года» и длительности треков из ВК
+  // (нужны, чтобы оценить минуты за дни до появления учёта времени).
+  yearView: localStorage.getItem('yearView') || null,
+  knownDurations: null,
   // Списки, по которым листать, если трек запустили с главной.
   homeTop: [],
   homeRecent: [],
@@ -219,10 +223,67 @@ function pluralBy(count, one, few, many) {
 //
 // Топ «за неделю» нельзя посчитать задним числом: в истории остаются только
 // последние треки без дат. Поэтому каждый запуск трека отмечается здесь —
-// по дням. Полгода истории достаточно для топа, а localStorage не растёт
-// бесконечно: старые дни тихо забываются.
+// по дням. История хранится больше года, чтобы «Итоги года» видели январь
+// даже в декабре, а localStorage не растёт бесконечно: старые дни забываются.
 const PLAY_LOG_KEY = 'playLogV1';
-const PLAY_LOG_DAYS = 180;
+const PLAY_LOG_DAYS = 400;
+
+// Время прослушивания в секундах: сколько играло, по дням, трекам и часам.
+// Пишется отдельно от playLogV1, чтобы не ломать старый формат счётчиков.
+const LISTEN_KEY = 'listenTimeV1';
+const LISTEN_DAYS = 400;
+const DEFAULT_TRACK_SECONDS = 180;
+
+function readListenStore() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(LISTEN_KEY) || 'null');
+    if (!raw || typeof raw !== 'object') return { days: {}, durations: {} };
+    return {
+      days: raw.days && typeof raw.days === 'object' ? raw.days : {},
+      durations: raw.durations && typeof raw.durations === 'object' ? raw.durations : {},
+    };
+  } catch {
+    return { days: {}, durations: {} };
+  }
+}
+
+const listenStore = readListenStore();
+let listenDirty = false;
+let listenFlushAt = 0;
+
+function saveListenStore() {
+  try {
+    localStorage.setItem(LISTEN_KEY, JSON.stringify(listenStore));
+  } catch { /* переполненное хранилище не должно ломать плеер */ }
+}
+
+function flushListenStore() {
+  if (!listenDirty) return;
+  listenDirty = false;
+  listenFlushAt = Date.now();
+  const days = Object.keys(listenStore.days).sort();
+  while (days.length > LISTEN_DAYS) delete listenStore.days[days.shift()];
+  saveListenStore();
+}
+
+// Секунды реального воспроизведения: вызывается на каждом шаге timeupdate,
+// пока трек играет. Перемотка сюда не попадает — её отсекает обработчик.
+function addListenSeconds(seconds) {
+  if (!(seconds > 0) || !state.current) return;
+  const day = dayStamp();
+  const info = listenStore.days[day] || (listenStore.days[day] = { seconds: 0, tracks: {}, hours: {} });
+  info.seconds = (Number(info.seconds) || 0) + seconds;
+  const key = state.current.key;
+  if (key && key !== '\u0000') {
+    info.tracks ||= {};
+    info.tracks[key] = (Number(info.tracks[key]) || 0) + seconds;
+  }
+  const hour = String(new Date().getHours());
+  info.hours ||= {};
+  info.hours[hour] = (Number(info.hours[hour]) || 0) + seconds;
+  listenDirty = true;
+  if (Date.now() - listenFlushAt > 10000) flushListenStore();
+}
 
 function readPlayLog() {
   try {
@@ -243,10 +304,14 @@ function savePlayLog(log) {
   } catch { /* переполненное хранилище не должно ломать плеер */ }
 }
 
+// Дата по местному времени, а не по UTC: иначе трек, включённый в час ночи,
+// попадал в статистику вчерашнего дня.
 function dayStamp(offsetDays = 0) {
   const date = new Date();
   date.setDate(date.getDate() - offsetDays);
-  return date.toISOString().slice(0, 10);
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${date.getFullYear()}-${month}-${day}`;
 }
 
 function logPlay(track) {
@@ -303,6 +368,7 @@ function sectionTitle() {
   if (state.artist) return state.artist;
   if (state.view === 'recent') return 'Недавно слушали';
   if (state.view === 'playlists') return 'Плейлисты';
+  if (state.view === 'year') return `Итоги ${state.yearView || new Date().getFullYear()} года`;
   if (state.view === 'myMusic') return 'Моя музыка';
   if (state.view === 'notInVk') return 'Не в ВК';
   if (state.view === 'artists') return 'Музыканты';
@@ -373,8 +439,14 @@ function updateHeader(tracks) {
     actions.hidden = home
       || (state.view === 'artists' && !state.artist)
       || (state.view === 'playlists' && !state.playlist)
+      || state.view === 'year'
       || state.view === 'settings'
       || Boolean(state.library?.folderMissing);
+  }
+  if (state.view === 'year') {
+    $('#hero-subtitle').textContent = 'Сколько ты слушал за год, что было чаще всего и другие приколы';
+    if (eyebrow) eyebrow.textContent = 'ИТОГИ ГОДА';
+    return;
   }
   if (state.view === 'settings') {
     $('#hero-subtitle').textContent = state.library?.folderMissing
@@ -505,7 +577,7 @@ function renderPlaylistsPage() {
   const playlists = realPlaylists();
   $('#playlists-total').textContent = `${playlists.length} ${pluralBy(playlists.length, 'плейлист', 'плейлиста', 'плейлистов')}`;
   $('#playlists-page-grid').innerHTML = playlists.map((playlist) => `
-    <button class="playlist-tile" data-open-playlist="${escapeHtml(playlist.name)}">
+    <button class="playlist-tile" draggable="true" data-open-playlist="${escapeHtml(playlist.name)}">
       <span class="tile-art">${playlistCoverMarkup(playlist.name)}</span>
       <span class="tile-name">${escapeHtml(playlist.name)}</span>
       ${playlistOwnerMarkup(playlist)}
@@ -619,7 +691,7 @@ function renderHome() {
 
   const grid = $('#playlist-grid');
   grid.innerHTML = realPlaylists().map((playlist) => `
-    <button class="playlist-tile" data-open-playlist="${escapeHtml(playlist.name)}">
+    <button class="playlist-tile" draggable="true" data-open-playlist="${escapeHtml(playlist.name)}">
       <span class="tile-art">${playlistCoverMarkup(playlist.name)}</span>
       <span class="tile-name">${escapeHtml(playlist.name)}</span>
       ${playlistOwnerMarkup(playlist)}
@@ -750,6 +822,363 @@ function renderHomeRecent() {
   queueCoverPrefetch(tracks);
 }
 
+
+// ---- Итоги года -------------------------------------------------------------
+
+const YEAR_MONTHS = ['янв', 'фев', 'мар', 'апр', 'май', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'];
+const YEAR_WEEKDAYS = ['Понедельник', 'Вторник', 'Среда', 'Четверг', 'Пятница', 'Суббота', 'Воскресенье'];
+const UNKNOWN_ARTIST_NAME = 'Неизвестный исполнитель';
+
+// Секунды в человеческом виде: «2 ч 15 мин», «45 минут».
+function formatListenTime(seconds) {
+  const totalMinutes = Math.round((Number(seconds) || 0) / 60);
+  if (totalMinutes < 1) return 'меньше минуты';
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  if (hours && minutes) return `${hours} ч ${minutes} мин`;
+  if (hours) return `${hours} ${pluralBy(hours, 'час', 'часа', 'часов')}`;
+  return `${minutes} ${pluralBy(minutes, 'минута', 'минуты', 'минут')}`;
+}
+
+function formatDayLabel(day) {
+  const date = new Date(`${day}T12:00:00`);
+  if (Number.isNaN(date.getTime())) return day;
+  return date.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' });
+}
+
+// Длительности из ВК нужны только для оценки минут за старые дни: спрашиваем
+// один раз за запуск.
+async function ensureKnownDurations() {
+  if (state.knownDurations) return;
+  state.knownDurations = {};
+  try {
+    const result = await window.musicAPI.getKnownDurations?.();
+    if (result?.durations && typeof result.durations === 'object') state.knownDurations = result.durations;
+  } catch { /* без оценок длительности обойдёмся средним значением */ }
+  if (state.view === 'year') renderYearPage();
+}
+
+function yearHasData(year) {
+  const prefix = `${year}-`;
+  if (Object.keys(readPlayLog().days || {}).some((day) => day.startsWith(prefix))) return true;
+  return Object.keys(listenStore.days || {}).some((day) => day.startsWith(prefix));
+}
+
+function availableYears() {
+  const years = new Set([String(new Date().getFullYear())]);
+  for (const day of Object.keys(readPlayLog().days || {})) {
+    if (/^\d{4}-/.test(day)) years.add(day.slice(0, 4));
+  }
+  for (const day of Object.keys(listenStore.days || {})) {
+    if (/^\d{4}-/.test(day)) years.add(day.slice(0, 4));
+  }
+  return [...years].sort().reverse();
+}
+
+// Сводка за год. Секунды берём из listenTimeV1 (реальное время игры). За дни,
+// когда учёта времени ещё не было, минуты оцениваем как «прослушивания ×
+// длительность трека», а если длительность неизвестна — по 3 минуты.
+function buildYearReport(year) {
+  const prefix = `${year}-`;
+  const log = readPlayLog();
+  const byKey = new Map();
+  for (const track of uniqueTracks()) {
+    if (track.key && track.key !== '\u0000' && !byKey.has(track.key)) byKey.set(track.key, track);
+  }
+  const durationOf = (key) => {
+    const known = Number(listenStore.durations?.[key] ?? state.knownDurations?.[key]);
+    return Number.isFinite(known) && known > 1 ? known : DEFAULT_TRACK_SECONDS;
+  };
+  const dayKeys = new Set();
+  for (const day of Object.keys(log.days || {})) if (day.startsWith(prefix)) dayKeys.add(day);
+  for (const day of Object.keys(listenStore.days || {})) if (day.startsWith(prefix)) dayKeys.add(day);
+
+  const playsByKey = new Map();
+  const secondsByKey = new Map();
+  const months = new Array(12).fill(0);
+  const hours = new Array(24).fill(0);
+  const weekdays = new Array(7).fill(0);
+  const daysList = [];
+  let totalSeconds = 0;
+  let playsTotal = 0;
+  let estimated = false;
+  let hasHours = false;
+
+  for (const day of [...dayKeys].sort()) {
+    const playsBucket = log.days?.[day] && typeof log.days[day] === 'object' ? log.days[day] : {};
+    const info = listenStore.days?.[day] && typeof listenStore.days[day] === 'object' ? listenStore.days[day] : {};
+    let seconds = Number(info.seconds) || 0;
+    const dayEstimated = !(seconds > 0);
+    if (dayEstimated) {
+      for (const [key, count] of Object.entries(playsBucket)) {
+        seconds += (Number(count) || 0) * durationOf(key);
+      }
+    }
+    let dayPlays = 0;
+    for (const [key, count] of Object.entries(playsBucket)) {
+      const n = Number(count) || 0;
+      if (n <= 0) continue;
+      dayPlays += n;
+      playsByKey.set(key, (playsByKey.get(key) || 0) + n);
+      if (dayEstimated) secondsByKey.set(key, (secondsByKey.get(key) || 0) + n * durationOf(key));
+    }
+    if (!dayEstimated) {
+      for (const [key, sec] of Object.entries(info.tracks || {})) {
+        const n = Number(sec) || 0;
+        if (n > 0) secondsByKey.set(key, (secondsByKey.get(key) || 0) + n);
+      }
+    }
+    if (dayEstimated && seconds > 0) estimated = true;
+    totalSeconds += seconds;
+    playsTotal += dayPlays;
+    const date = new Date(`${day}T12:00:00`);
+    if (seconds > 0 && !Number.isNaN(date.getTime())) {
+      months[date.getMonth()] += seconds;
+      weekdays[(date.getDay() + 6) % 7] += seconds;
+    }
+    for (const [hour, sec] of Object.entries(info.hours || {})) {
+      const h = Number(hour);
+      const n = Number(sec) || 0;
+      if (h >= 0 && h < 24 && n > 0) { hours[h] += n; hasHours = true; }
+    }
+    if (seconds > 0) daysList.push({ day, seconds, plays: dayPlays, estimated: dayEstimated });
+  }
+
+  const topTracks = [...playsByKey.entries()]
+    .map(([key, plays]) => ({ key, plays, seconds: secondsByKey.get(key) || 0, track: byKey.get(key) }))
+    .filter((item) => item.track)
+    .sort((a, b) => b.plays - a.plays || b.seconds - a.seconds || a.track.title.localeCompare(b.track.title, 'ru'))
+    .slice(0, 10);
+
+  const artistMap = new Map();
+  for (const [key, plays] of playsByKey) {
+    const track = byKey.get(key);
+    const name = track?.artist || UNKNOWN_ARTIST_NAME;
+    const entry = artistMap.get(name) || { name, plays: 0, seconds: 0 };
+    entry.plays += plays;
+    entry.seconds += secondsByKey.get(key) || 0;
+    artistMap.set(name, entry);
+  }
+  const topArtists = [...artistMap.values()]
+    .sort((a, b) => b.plays - a.plays || b.seconds - a.seconds || a.name.localeCompare(b.name, 'ru'))
+    .slice(0, 10);
+
+  // Подборка: прослушивание засчитывается каждой подборке, в которой состоит
+  // трек. «Моя музыка» — не подборка, её сюда не пишем.
+  const membership = new Map();
+  for (const row of state.library?.tracks || []) {
+    if (!row.key || row.key === '\u0000') continue;
+    let names = membership.get(row.key);
+    if (!names) { names = new Set(); membership.set(row.key, names); }
+    for (const name of row.playlists || []) if (name && name !== 'Моя музыка') names.add(name);
+  }
+  const playlistPlays = new Map();
+  for (const [key, plays] of playsByKey) {
+    for (const name of membership.get(key) || []) playlistPlays.set(name, (playlistPlays.get(name) || 0) + plays);
+  }
+  const topPlaylists = [...playlistPlays.entries()]
+    .map(([name, plays]) => ({ name, plays }))
+    .sort((a, b) => b.plays - a.plays || a.name.localeCompare(b.name, 'ru'))
+    .slice(0, 6);
+
+  const topDay = daysList.reduce((best, item) => (!best || item.seconds > best.seconds ? item : best), null);
+  let topHour = -1;
+  if (hasHours) {
+    let best = 0;
+    hours.forEach((sec, hour) => { if (sec > best) { best = sec; topHour = hour; } });
+  }
+  let topWeekday = -1;
+  {
+    let best = 0;
+    weekdays.forEach((sec, index) => { if (sec > best) { best = sec; topWeekday = index; } });
+  }
+
+  // Самая длинная серия дней подряд с музыкой.
+  let longestStreak = 0;
+  let streak = 0;
+  let previous = null;
+  for (const item of daysList) {
+    const date = new Date(`${item.day}T12:00:00`);
+    if (Number.isNaN(date.getTime())) { previous = null; streak = 0; continue; }
+    if (previous) {
+      const gap = Math.round((date - previous) / 86400000);
+      streak = gap === 1 ? streak + 1 : 1;
+    } else {
+      streak = 1;
+    }
+    previous = date;
+    if (streak > longestStreak) longestStreak = streak;
+  }
+
+  return {
+    year,
+    totalSeconds,
+    plays: playsTotal,
+    uniqueTracks: playsByKey.size,
+    artists: artistMap.size,
+    days: daysList.length,
+    estimated,
+    hasHours,
+    hours,
+    months,
+    weekdays,
+    topTracks,
+    topArtists,
+    topPlaylists,
+    topDay,
+    topHour,
+    topWeekday,
+    longestStreak,
+    avgDaySeconds: daysList.length ? totalSeconds / daysList.length : 0,
+    topTrack: topTracks[0] || null,
+    topArtist: topArtists[0] || null,
+  };
+}
+
+function renderYearPage() {
+  const page = $('#year-page');
+  if (!page) return;
+  const active = state.view === 'year';
+  page.hidden = !active;
+  if (!active) return;
+  ensureKnownDurations();
+
+  const years = availableYears();
+  let year = state.yearView;
+  if (!year || !years.includes(year)) {
+    year = years.find(yearHasData) || String(new Date().getFullYear());
+    state.yearView = year;
+    localStorage.setItem('yearView', year);
+  }
+  const tabBox = $('#year-tabs');
+  if (tabBox) {
+    tabBox.hidden = years.length <= 1;
+    tabBox.innerHTML = years.length > 1
+      ? `<div class="range-tabs">${years.map((item) => `<button data-year="${escapeHtml(item)}" class="${item === year ? 'active' : ''}">${escapeHtml(item)}</button>`).join('')}</div>`
+      : '';
+  }
+  renderYearReport(year);
+}
+
+function renderYearReport(year) {
+  const body = $('#year-body');
+  if (!body) return;
+  const report = buildYearReport(year);
+  if (!report.plays && !report.totalSeconds) {
+    state.yearTop = [];
+    body.innerHTML = `
+      <div class="home-empty year-empty">
+        <strong>Итоги ${escapeHtml(year)} года ещё впереди</strong>
+        <span>Включите пару треков — и здесь появится, сколько вы слушали, что было чаще всего и другие приколы.</span>
+        <button class="secondary-button" data-year-play>▶ Включить музыку</button>
+      </div>`;
+    return;
+  }
+  state.yearTop = report.topTracks.map((item) => item.track);
+  queueCoverPrefetch(state.yearTop);
+
+  const topTracksHtml = report.topTracks.map((item, index) => `
+    <button class="top-track" data-year-track="${escapeHtml(item.track.id)}" data-track-id="${escapeHtml(item.track.id)}" title="${escapeHtml(formatListenTime(item.seconds))}">
+      <span class="top-rank">${index + 1}</span>
+      ${artMarkup(item.track, 'mini-art top-art', { editable: false })}
+      <span class="top-text"><strong>${escapeHtml(item.track.title)}</strong><span>${escapeHtml(item.track.artist)}</span></span>
+      <span class="top-count">${item.plays} ${pluralBy(item.plays, 'раз', 'раза', 'раз')}</span>
+    </button>`).join('');
+
+  const maxArtistPlays = Math.max(...report.topArtists.map((item) => item.plays), 1);
+  const topArtistsHtml = report.topArtists.map((item) => `
+    <button class="bar-row" data-year-artist="${escapeHtml(item.name)}">
+      <span class="bar-name">${escapeHtml(item.name)}</span>
+      <span class="bar-count">${item.plays}</span>
+      <span class="bar-track"><span class="bar-fill" style="width:${Math.max(6, Math.round(item.plays / maxArtistPlays * 100))}%"></span></span>
+    </button>`).join('') || '<div class="home-empty"><span>Пока пусто</span></div>';
+
+  const maxPlaylistPlays = Math.max(...report.topPlaylists.map((item) => item.plays), 1);
+  const topPlaylistsHtml = report.topPlaylists.length
+    ? report.topPlaylists.map((item) => `
+      <button class="bar-row" data-year-playlist="${escapeHtml(item.name)}">
+        <span class="bar-name">${escapeHtml(item.name)}</span>
+        <span class="bar-count">${item.plays}</span>
+        <span class="bar-track"><span class="bar-fill" style="width:${Math.max(6, Math.round(item.plays / maxPlaylistPlays * 100))}%"></span></span>
+      </button>`).join('')
+    : '<div class="home-empty"><span>Прослушанные треки пока не входят ни в одну подборку</span></div>';
+
+  const facts = [];
+  if (report.topDay) {
+    facts.push({ icon: '🔥', title: 'Самый активный день', text: `${formatDayLabel(report.topDay.day)} — ${formatListenTime(report.topDay.seconds)}` });
+  }
+  if (report.topTrack) {
+    facts.push({ icon: '🎧', title: 'Трек года', text: `${report.topTrack.track.artist} — ${report.topTrack.track.title}` });
+  }
+  if (report.topArtist) {
+    facts.push({ icon: '🎤', title: 'Исполнитель года', text: `${report.topArtist.name} — ${report.topArtist.plays} ${pluralBy(report.topArtist.plays, 'прослушивание', 'прослушивания', 'прослушиваний')}` });
+  }
+  if (report.topPlaylists[0]) {
+    const plays = report.topPlaylists[0].plays;
+    facts.push({ icon: '💿', title: 'Любимая подборка', text: `${report.topPlaylists[0].name} — ${plays} ${pluralBy(plays, 'прослушивание', 'прослушивания', 'прослушиваний')}` });
+  }
+  if (report.hasHours && report.topHour >= 0) {
+    facts.push({ icon: '⏰', title: 'Любимое время', text: `Чаще всего музыка играет в ${String(report.topHour).padStart(2, '0')}:00` });
+  }
+  if (report.topWeekday >= 0) {
+    facts.push({ icon: '📅', title: 'Любимый день недели', text: YEAR_WEEKDAYS[report.topWeekday] });
+  }
+  if (report.longestStreak > 1) {
+    facts.push({ icon: '⚡', title: 'Серия дней подряд', text: `${report.longestStreak} ${pluralBy(report.longestStreak, 'день', 'дня', 'дней')} подряд с музыкой` });
+  }
+  if (report.days > 0) {
+    facts.push({ icon: '📊', title: 'В среднем за день с музыкой', text: formatListenTime(report.avgDaySeconds) });
+  }
+
+  const maxMonth = Math.max(...report.months, 1);
+  const monthsHtml = report.months.map((sec, index) => `
+    <div class="year-month${sec > 0 ? ' has' : ''}" title="${YEAR_MONTHS[index]}: ${escapeHtml(sec > 0 ? formatListenTime(sec) : '—')}">
+      <span class="year-month-bar"><span style="height:${sec > 0 ? Math.max(5, Math.round(sec / maxMonth * 100)) : 0}%"></span></span>
+      <span class="year-month-label">${YEAR_MONTHS[index]}</span>
+    </div>`).join('');
+
+  body.innerHTML = `
+    <section class="year-banner">
+      <div class="year-banner-copy">
+        <span class="eyebrow">ТВОЙ ГОД В МУЗЫКЕ</span>
+        <strong class="year-headline">${escapeHtml(formatListenTime(report.totalSeconds))}</strong>
+        <span class="year-banner-sub">${report.plays} ${pluralBy(report.plays, 'прослушивание', 'прослушивания', 'прослушиваний')} · ${report.uniqueTracks} ${pluralTracks(report.uniqueTracks)} · ${report.artists} ${pluralBy(report.artists, 'исполнитель', 'исполнителя', 'исполнителей')}</span>
+      </div>
+      <div class="year-banner-year" aria-hidden="true">${escapeHtml(year)}</div>
+    </section>
+    <div class="stats-strip year-stats">
+      <div class="stat-card"><span class="stat-value">${Math.round(report.totalSeconds / 60)}</span><span class="stat-label">минут прослушано</span></div>
+      <div class="stat-card"><span class="stat-value">${report.plays}</span><span class="stat-label">${pluralBy(report.plays, 'прослушивание', 'прослушивания', 'прослушиваний')}</span></div>
+      <div class="stat-card"><span class="stat-value">${report.uniqueTracks}</span><span class="stat-label">${pluralTracks(report.uniqueTracks)} разных</span></div>
+      <div class="stat-card"><span class="stat-value">${report.artists}</span><span class="stat-label">${pluralBy(report.artists, 'исполнитель', 'исполнителя', 'исполнителей')}</span></div>
+      <div class="stat-card"><span class="stat-value">${report.days}</span><span class="stat-label">${pluralBy(report.days, 'день', 'дня', 'дней')} с музыкой</span></div>
+    </div>
+    <div class="home-columns year-columns">
+      <section class="home-card year-card">
+        <div class="card-head"><div class="card-copy"><h2>Топ треков года</h2><span class="card-note">чаще всего включал в ${escapeHtml(year)}</span></div></div>
+        <div class="top-list">${topTracksHtml || '<div class="home-empty"><span>Пока пусто</span></div>'}</div>
+      </section>
+      <section class="home-card year-card">
+        <div class="card-head"><div class="card-copy"><h2>Любимые исполнители</h2><span class="card-note">по числу прослушиваний</span></div></div>
+        <div class="bar-list">${topArtistsHtml}</div>
+      </section>
+    </div>
+    <div class="home-columns year-columns">
+      <section class="home-card year-card">
+        <div class="card-head"><div class="card-copy"><h2>Любимые подборки</h2><span class="card-note">прослушивания треков из подборок</span></div></div>
+        <div class="bar-list">${topPlaylistsHtml}</div>
+      </section>
+      <section class="home-card year-card">
+        <div class="card-head"><div class="card-copy"><h2>Приколы года</h2><span class="card-note">самое заметное за ${escapeHtml(year)}</span></div></div>
+        <div class="year-facts">${facts.map((fact) => `<div class="year-fact"><span class="year-fact-icon">${fact.icon}</span><div class="year-fact-text"><strong>${escapeHtml(fact.title)}</strong><span>${escapeHtml(fact.text)}</span></div></div>`).join('') || '<div class="home-empty"><span>Пока мало данных для приколов</span></div>'}</div>
+      </section>
+    </div>
+    <section class="home-card year-card">
+      <div class="card-head"><div class="card-copy"><h2>По месяцам</h2><span class="card-note">сколько слушал каждый месяц</span></div></div>
+      <div class="year-months">${monthsHtml}</div>
+    </section>
+    ${report.estimated ? '<p class="year-note">Минуты за дни до появления учёта времени посчитаны по длительности треков — цифра может немного отличаться от реальной.</p>' : ''}`;
+}
 
 // Раздел «Музыканты»: полный список с фильтром. Сортировка по числу треков —
 // так сверху те, кого действительно слушаешь, а не «·» и «@ник». Вкладка «Мои» —
@@ -900,8 +1329,9 @@ function renderTracks(options = {}) {
   const home = isHome();
   const artistsPage = state.view === 'artists' && !state.artist;
   const playlistsPage = state.view === 'playlists' && !state.playlist;
+  const yearPage = state.view === 'year';
   const settingsPage = state.view === 'settings';
-  const listVisible = !home && !artistsPage && !playlistsPage && !settingsPage;
+  const listVisible = !home && !artistsPage && !playlistsPage && !yearPage && !settingsPage;
   const toolbar = document.querySelector('.toolbar');
   const section = document.querySelector('.track-section');
   if (toolbar) toolbar.hidden = !listVisible;
@@ -1044,6 +1474,7 @@ function render(options = {}) {
   renderHome();
   renderArtistsPage();
   renderPlaylistsPage();
+  renderYearPage();
   renderSettings();
   renderTracks(options);
   renderQueue();
@@ -1851,13 +2282,127 @@ document.querySelectorAll('[data-view]').forEach((button) => button.addEventList
   render();
   document.querySelector('.content')?.scrollTo({ top: 0 });
 }));
-$('#playlist-grid')?.addEventListener('click', (event) => {
-  const tile = event.target.closest('[data-open-playlist]');
-  if (tile) openPlaylist(tile.dataset.openPlaylist);
+// ---- Порядок подборок перетаскиванием --------------------------------------
+// Плитки в сетке можно тащить мышкой: новая подборка встаёт на место той,
+// над которой её отпустили, и порядок сохраняется в playlists.json.
+
+let playlistDrag = null;
+let suppressPlaylistClick = false;
+
+// Порядок применяем в памяти сразу, чтобы плитки не прыгали обратно, пока
+// сохраняем его на диск.
+function applyPlaylistOrder(names) {
+  const list = state.library?.playlists;
+  if (!Array.isArray(list) || !Array.isArray(names) || !names.length) return;
+  const wanted = new Map(names.map((name, index) => [name, index]));
+  const fixed = list.filter((playlist) => playlist.name === 'Моя музыка');
+  const rest = list.filter((playlist) => playlist.name !== 'Моя музыка');
+  rest.sort((a, b) => {
+    const ai = wanted.has(a.name) ? wanted.get(a.name) : Number.MAX_SAFE_INTEGER;
+    const bi = wanted.has(b.name) ? wanted.get(b.name) : Number.MAX_SAFE_INTEGER;
+    return ai - bi;
+  });
+  state.library.playlists = [...fixed, ...rest];
+}
+
+async function savePlaylistOrder(names) {
+  const before = realPlaylists().map((playlist) => playlist.name);
+  if (names.join('\u0000') === before.join('\u0000')) return;
+  applyPlaylistOrder(names);
+  renderPlaylistsPage();
+  renderHome();
+  const result = await window.musicAPI.reorderPlaylists(names).catch((error) => ({ state: 'error', message: error.message }));
+  if (result?.state !== 'ok') {
+    showToast('Не получилось сохранить порядок подборок');
+    await loadLibrary();
+  }
+}
+
+function finishPlaylistDrag() {
+  const drag = playlistDrag;
+  playlistDrag = null;
+  if (!drag) return;
+  drag.tile.classList.remove('dragging');
+  const order = [...drag.grid.querySelectorAll('.playlist-tile')]
+    .map((tile) => tile.dataset.openPlaylist)
+    .filter(Boolean);
+  // Браузер может прислать click сразу после drop — не открываем подборку.
+  setTimeout(() => { suppressPlaylistClick = false; }, 80);
+  savePlaylistOrder(order);
+}
+
+function bindPlaylistGrid(grid) {
+  if (!grid) return;
+  grid.addEventListener('click', (event) => {
+    if (suppressPlaylistClick) { event.preventDefault(); return; }
+    const tile = event.target.closest('[data-open-playlist]');
+    if (tile) openPlaylist(tile.dataset.openPlaylist);
+  });
+  grid.addEventListener('dragstart', (event) => {
+    const tile = event.target.closest?.('.playlist-tile');
+    if (!tile || !grid.contains(tile)) return;
+    playlistDrag = { grid, tile };
+    suppressPlaylistClick = true;
+    if (event.dataTransfer) {
+      event.dataTransfer.effectAllowed = 'move';
+      event.dataTransfer.setData('text/plain', tile.dataset.openPlaylist || '');
+    }
+    // Класс «тащим» добавляем после старта, чтобы браузер не сделал призрак
+    // перетаскивания полупрозрачным.
+    requestAnimationFrame(() => tile.classList.add('dragging'));
+  });
+  grid.addEventListener('dragover', (event) => {
+    if (!playlistDrag || playlistDrag.grid !== grid) return;
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+    const target = document.elementFromPoint(event.clientX, event.clientY)?.closest('.playlist-tile');
+    if (!target || target === playlistDrag.tile || !grid.contains(target)) return;
+    const tileRect = playlistDrag.tile.getBoundingClientRect();
+    const rect = target.getBoundingClientRect();
+    // В одной строке порядок решает половина плитки по горизонтали, в разных —
+    // верх или низ. Так работает и сетка в несколько колонок, и один столбец.
+    const sameRow = Math.abs(tileRect.top - rect.top) < rect.height / 2;
+    const before = sameRow
+      ? event.clientX < rect.left + rect.width / 2
+      : event.clientY < rect.top + rect.height / 2;
+    const reference = before ? target : target.nextSibling;
+    if (reference === playlistDrag.tile) return;
+    grid.insertBefore(playlistDrag.tile, reference);
+  });
+  grid.addEventListener('drop', (event) => {
+    if (!playlistDrag || playlistDrag.grid !== grid) return;
+    event.preventDefault();
+    finishPlaylistDrag();
+  });
+  grid.addEventListener('dragend', () => {
+    if (playlistDrag && playlistDrag.grid === grid) finishPlaylistDrag();
+  });
+}
+bindPlaylistGrid($('#playlist-grid'));
+bindPlaylistGrid($('#playlists-page-grid'));
+
+// «Итоги года»: выбор года и переходы по карточкам.
+$('#year-tabs')?.addEventListener('click', (event) => {
+  const button = event.target.closest('[data-year]');
+  if (!button) return;
+  state.yearView = button.dataset.year;
+  localStorage.setItem('yearView', state.yearView);
+  renderYearPage();
+  renderBreadcrumbs();
+  syncNavState();
 });
-$('#playlists-page-grid')?.addEventListener('click', (event) => {
-  const tile = event.target.closest('[data-open-playlist]');
-  if (tile) openPlaylist(tile.dataset.openPlaylist);
+$('#year-page')?.addEventListener('click', (event) => {
+  const trackButton = event.target.closest('[data-year-track]');
+  if (trackButton) {
+    const list = state.yearTop?.length ? state.yearTop : [findTrack(trackButton.dataset.yearTrack)].filter(Boolean);
+    playTrackById(trackButton.dataset.yearTrack, list);
+    return;
+  }
+  const playlistButton = event.target.closest('[data-year-playlist]');
+  if (playlistButton) { openPlaylist(playlistButton.dataset.yearPlaylist); return; }
+  const artistButton = event.target.closest('[data-year-artist]');
+  if (artistButton) { openArtist(artistButton.dataset.yearArtist); return; }
+  if (event.target.closest('[data-year-play]')) { playCollection(visibleTracks()); return; }
 });
 $('#artist-grid')?.addEventListener('click', (event) => {
   const tile = event.target.closest('[data-open-artist]');
@@ -2315,11 +2860,25 @@ audio.addEventListener('ended', () => {
     applyGain(state.current, true);
     audio.play().catch(() => {});
     logPlay(state.current);
+    flushListenStore();
     return;
   }
+  flushListenStore();
   nextTrack(1, { auto: true });
 });
-audio.addEventListener('loadedmetadata', () => { $('#total-time').textContent = formatTime(audio.duration); $('#progress').value = 0; });
+let lastPlayPos = null;
+audio.addEventListener('loadedmetadata', () => {
+  $('#total-time').textContent = formatTime(audio.duration);
+  $('#progress').value = 0;
+  lastPlayPos = null;
+  // Длительность запоминаем для оценки минут в «Итогах года».
+  const key = state.current?.key;
+  if (key && key !== '\u0000' && Number.isFinite(audio.duration) && audio.duration > 1) {
+    listenStore.durations[key] = Math.round(audio.duration * 10) / 10;
+    listenDirty = true;
+    flushListenStore();
+  }
+});
 audio.addEventListener('timeupdate', () => {
   $('#current-time').textContent = formatTime(audio.currentTime);
   const percent = audio.duration ? (audio.currentTime / audio.duration) * 100 : 0;
@@ -2327,7 +2886,22 @@ audio.addEventListener('timeupdate', () => {
   // Тонкая полоска видна и в маленьком режиме — по ней понятно, сколько осталось.
   const miniBar = $('#mini-progress-bar');
   if (miniBar) miniBar.style.width = `${percent}%`;
+  // Учёт времени: обычный шаг timeupdate меньше секунды, а перемотка даёт
+  // большой скачок — в статистику она не попадает.
+  if (!audio.paused && !audio.seeking && Number.isFinite(audio.currentTime)) {
+    if (lastPlayPos !== null) {
+      const delta = audio.currentTime - lastPlayPos;
+      if (delta > 0 && delta <= 2) addListenSeconds(delta);
+    }
+    lastPlayPos = audio.currentTime;
+  } else {
+    lastPlayPos = null;
+  }
 });
+audio.addEventListener('seeking', () => { lastPlayPos = null; });
+audio.addEventListener('playing', () => { lastPlayPos = audio.currentTime; });
+audio.addEventListener('pause', () => { lastPlayPos = null; flushListenStore(); });
+window.addEventListener('beforeunload', flushListenStore);
 $('#progress').addEventListener('input', (event) => { if (audio.duration) audio.currentTime = (Number(event.target.value) / 100) * audio.duration; });
 $('#volume').addEventListener('input', (event) => {
   audio.volume = Number(event.target.value);
@@ -2440,6 +3014,7 @@ $('#custom-theme-modal')?.addEventListener('keydown', (event) => {
 });
 setShuffle(state.shuffle, { silent: true });
 renderRepeatButton();
+ensureKnownDurations();
 
 let updateState = { state: 'idle', version: null, percent: 0, hasToken: false };
 

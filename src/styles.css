@@ -732,3 +732,38 @@ body.light .settings-path { background:rgba(24,39,66,.04); }
 .toast[hidden] { display:none; }
 .toast-close { background:transparent; color:var(--muted); font-size:16px; padding:0 2px; }
 
+/* ---- Перетаскивание подборок ------------------------------------------- */
+.playlist-tile[draggable="true"] { cursor:grab; -webkit-user-drag:element; }
+.playlist-tile.dragging { opacity:.4; cursor:grabbing; }
+.playlist-tile.dragging .tile-art { transform:scale(.95); }
+.page-hint { color:var(--muted); font-size:12px; margin-right:auto; padding-left:4px; }
+
+/* ---- Итоги года ---------------------------------------------------------- */
+.year-page[hidden] { display:none; }
+.year-topbar { display:flex; justify-content:flex-end; padding:0 2px 10px; }
+.year-topbar[hidden] { display:none; }
+.year-body { display:grid; gap:14px; padding:0 2px 24px; }
+.year-banner { position:relative; display:flex; align-items:center; justify-content:space-between; gap:18px; overflow:hidden; padding:26px 28px; border-radius:20px; border:1px solid var(--line); background:radial-gradient(120% 160% at 100% 0%, #9b7bff55, transparent 55%), linear-gradient(135deg, #ff5f7a33, transparent 45%), linear-gradient(160deg, var(--panel-2), var(--panel)); box-shadow:var(--shadow); }
+.year-banner-copy { display:grid; gap:6px; min-width:0; }
+.year-headline { font-size:46px; line-height:1.02; font-weight:800; letter-spacing:-.04em; }
+.year-banner-sub { color:var(--muted); font-size:13px; line-height:1.45; }
+.year-banner-year { font-size:96px; font-weight:800; letter-spacing:-.06em; line-height:1; color:var(--accent-2); opacity:.22; user-select:none; }
+.year-stats { padding:0; }
+.year-card { padding:14px 15px 12px; }
+.year-columns { padding:0; }
+.year-empty { padding:42px 12px 48px; border-radius:16px; border:1px dashed var(--line); background:var(--panel); }
+.year-note { margin:0; color:var(--muted-2); font-size:11px; line-height:1.5; padding:0 2px; }
+.year-facts { display:grid; gap:8px; }
+.year-fact { display:flex; align-items:center; gap:11px; padding:8px 6px; border-radius:10px; background:var(--panel-2); }
+.year-fact-icon { flex:none; display:grid; place-items:center; width:34px; height:34px; border-radius:10px; background:var(--panel-3); font-size:16px; }
+.year-fact-text { display:grid; gap:2px; min-width:0; }
+.year-fact-text strong { font-size:11px; font-weight:600; color:var(--muted); text-transform:uppercase; letter-spacing:.04em; }
+.year-fact-text span { font-size:13px; line-height:1.35; overflow-wrap:anywhere; }
+.year-months { display:grid; grid-template-columns:repeat(12, minmax(0, 1fr)); gap:8px; align-items:end; padding:8px 4px 2px; }
+.year-month { display:grid; gap:6px; justify-items:center; min-width:0; }
+.year-month-bar { display:flex; align-items:flex-end; width:100%; height:88px; border-radius:8px; background:var(--panel-2); overflow:hidden; }
+.year-month-bar span { display:block; width:100%; border-radius:8px 8px 0 0; background:linear-gradient(180deg, var(--accent-2), var(--accent)); }
+.year-month-label { color:var(--muted-2); font-size:10px; }
+.year-month.has .year-month-label { color:var(--muted); }
+.year-top-count { padding-right:4px; color:var(--accent-2); font-size:11px; text-align:right; font-variant-numeric:tabular-nums; }
+

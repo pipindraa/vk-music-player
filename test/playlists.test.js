@@ -224,3 +224,34 @@ test('нормализация имён и коллизий', () => {
   // Ключ не зависит от регистра и приписок сайтов.
   assert.equal(keyFor('Artist', 'One'), keyFor('artist', 'one'));
 });
+
+test('порядок подборок меняется перетаскиванием и сохраняется', async () => {
+  const root = await makeLibrary();
+  const { store, userData } = await makeStore(root, []);
+  await store.create('первый');
+  await store.create('второй');
+  await store.create('третий');
+
+  const result = await store.reorder(['третий', 'первый']);
+  assert.equal(result.changed, true);
+  assert.deepEqual(result.order, ['третий', 'первый', 'второй']);
+
+  // После перезагрузки с диска порядок тот же.
+  const fresh = new PlaylistStore({ libraryRoot: root, userDataDir: userData });
+  const state = await fresh.state();
+  assert.deepEqual(state.playlists.map((item) => item.name), ['третий', 'первый', 'второй']);
+
+  // Неизвестные имена игнорируются, лишние подборки остаются в конце.
+  const again = await store.reorder(['второй', 'нет такого']);
+  assert.deepEqual(again.order, ['второй', 'третий', 'первый']);
+  const same = await store.reorder(['второй', 'третий', 'первый']);
+  assert.equal(same.changed, false);
+
+  await cleanup(root, userData);
+});
+
+test('перетаскивание плиток включает сортировку', async () => {
+  const files = await fs.readFile(path.join(__dirname, '..', 'src', 'renderer.js'), 'utf8');
+  assert.match(files, /draggable="true" data-open-playlist=/);
+  assert.match(files, /window\.musicAPI\.reorderPlaylists\(names\)/);
+});

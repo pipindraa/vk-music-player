@@ -25,6 +25,7 @@
         <button class="nav-item" data-view="artists"><span class="nav-icon">☺</span>Музыканты</button>
         <button class="nav-item" data-view="recent"><span class="nav-icon">◷</span>Недавно слушали</button>
         <button class="nav-item" data-view="playlists"><span class="nav-icon">☰</span>Плейлисты</button>
+        <button class="nav-item" data-view="year"><span class="nav-icon">✦</span>Итоги года</button>
         <button class="nav-item" data-view="notInVk" hidden><span class="nav-icon">⇄</span>Не в ВК<span class="nav-count" id="not-in-vk-count"></span></button>
         <button class="nav-item nav-settings" data-view="settings"><span class="nav-icon">⚙</span>Настройки</button>
       </nav>
@@ -130,9 +131,15 @@
       <section class="playlists-page" id="playlists-page" hidden>
         <div class="artist-list-head">
           <h2>Все плейлисты <span id="playlists-total"></span></h2>
+          <span class="page-hint">Перетаскивайте плитки, чтобы менять порядок</span>
           <button class="text-button" id="playlist-create-page" title="Создать свой плейлист">＋ Новый плейлист</button>
         </div>
         <div class="playlist-grid wide" id="playlists-page-grid"></div>
+      </section>
+
+      <section class="year-page" id="year-page" hidden>
+        <div class="year-topbar" id="year-tabs" hidden></div>
+        <div class="year-body" id="year-body"></div>
       </section>
 
       <section class="settings-page" id="settings-page" hidden>

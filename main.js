@@ -5,7 +5,8 @@ const path = require('node:path');
 const fs = require('node:fs/promises');
 const { pathToFileURL } = require('node:url');
 const { autoUpdater } = require('electron-updater');
-const { scanLibrary } = require('./music-library');
+const { scanLibrary, parseFilename } = require('./music-library');
+const { songKey } = require('./clean-names');
 const { VkSync } = require('./vk-sync');
 const { VkLogin, probeToken } = require('./vk-login');
 const { CoverCache } = require('./covers');
@@ -1010,6 +1011,45 @@ ipcMain.handle('playlists:remove', async (_event, name) => {
   } catch (error) {
     return playlistFailure(error);
   }
+});
+
+// Порядок подборок: перетаскивание плиток в разделе «Плейлисты».
+ipcMain.handle('playlists:reorder', async (_event, names) => {
+  try {
+    const result = await (await currentPlaylistStore()).reorder(names);
+    if (result.changed) libraryScanCache = { at: 0, path: '', library: null };
+    return { state: 'ok', ...result };
+  } catch (error) {
+    return playlistFailure(error);
+  }
+});
+
+// Длительности треков для «Итогов года»: берём из состояния синхронизации
+// (там они уже есть для скачанных из ВК). Для остальных треков длительность
+// подставит сам плеер, когда трек играет.
+ipcMain.handle('stats:durations', async () => {
+  const durations = {};
+  try {
+    const settings = await readSettings();
+    const libraryPath = settings.libraryPath || DEFAULT_LIBRARY;
+    if (!normalizeLibraryRoot(libraryPath)) return { state: 'ok', durations };
+    const sync = createSync(libraryPath);
+    const state = await sync.loadState();
+    const files = state?.files && typeof state.files === 'object' ? state.files : {};
+    const known = state?.durations && typeof state.durations === 'object' ? state.durations : {};
+    for (const [id, fileName] of Object.entries(files)) {
+      const seconds = Number(known[id]);
+      if (!fileName || !Number.isFinite(seconds) || seconds <= 0) continue;
+      const parsed = parseFilename(fileName);
+      const key = songKey(parsed.artist, parsed.title);
+      if (!key || key === '\u0000') continue;
+      const rounded = Math.round(seconds);
+      if (!(durations[key] >= rounded)) durations[key] = rounded;
+    }
+  } catch {
+    // Нет файла синхронизации — не страшно, обойдёмся средним значением.
+  }
+  return { state: 'ok', durations };
 });
 
 // Добавление — только запись ключа в базу: файл музыки остаётся один.
