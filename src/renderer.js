@@ -950,9 +950,13 @@ function buildYearReport(year) {
   for (const [key, plays] of playsByKey) {
     const track = byKey.get(key);
     const name = track?.artist || UNKNOWN_ARTIST_NAME;
-    const entry = artistMap.get(name) || { name, plays: 0, seconds: 0 };
+    const entry = artistMap.get(name) || { name, plays: 0, seconds: 0, favorite: null };
     entry.plays += plays;
     entry.seconds += secondsByKey.get(key) || 0;
+    // Любимый трек этого исполнителя у тебя — тот, что включался чаще других.
+    if (track && (!entry.favorite || plays > entry.favorite.plays)) {
+      entry.favorite = { track, plays };
+    }
     artistMap.set(name, entry);
   }
   const topArtists = [...artistMap.values()]
@@ -969,11 +973,17 @@ function buildYearReport(year) {
     for (const name of row.playlists || []) if (name && name !== 'Моя музыка') names.add(name);
   }
   const playlistPlays = new Map();
+  const playlistFavorites = new Map();
   for (const [key, plays] of playsByKey) {
-    for (const name of membership.get(key) || []) playlistPlays.set(name, (playlistPlays.get(name) || 0) + plays);
+    const track = byKey.get(key);
+    for (const name of membership.get(key) || []) {
+      playlistPlays.set(name, (playlistPlays.get(name) || 0) + plays);
+      const current = playlistFavorites.get(name);
+      if (track && (!current || plays > current.plays)) playlistFavorites.set(name, { track, plays });
+    }
   }
   const topPlaylists = [...playlistPlays.entries()]
-    .map(([name, plays]) => ({ name, plays }))
+    .map(([name, plays]) => ({ name, plays, favorite: playlistFavorites.get(name) || null }))
     .sort((a, b) => b.plays - a.plays || a.name.localeCompare(b.name, 'ru'))
     .slice(0, 6);
 
@@ -1108,7 +1118,7 @@ function yearMonthBarsMarkup(report) {
   const max = Math.max(...report.months, 1);
   return report.months.map((seconds, index) => `
     <span class="year-story-month${seconds > 0 ? ' has' : ''}" title="${YEAR_MONTHS[index]}: ${escapeHtml(seconds > 0 ? formatListenTime(seconds) : '—')}">
-      <span class="year-story-month-bar"><span style="height:${seconds > 0 ? Math.max(5, Math.round(seconds / max * 100)) : 0}%"></span></span>
+      <span class="year-story-month-bar"><span style="height:${seconds > 0 ? Math.max(5, Math.round(seconds / max * 100)) : 0}%;animation-delay:${index * 45}ms"></span></span>
       <span class="year-story-month-label">${YEAR_MONTHS[index]}</span>
     </span>`).join('');
 }
@@ -1123,11 +1133,20 @@ function buildYearStorySlides(report) {
   const year = report.year;
   const slides = [];
   const theme = (index) => YEAR_STORY_THEMES[index % YEAR_STORY_THEMES.length];
+  // Звук на фоне: трек года, любимый трек главного исполнителя и лучший трек
+  // из любимой подборки. На каждом слайде играет тот, что к нему подходит.
+  const topTrack = report.topTrack?.track || null;
+  const artistFav = report.topArtist?.favorite?.track || null;
+  const playlistFav = report.topPlaylists[0]?.favorite?.track || null;
+  const fallbackSound = artistFav || topTrack;
+  const minutes = Math.round(report.totalSeconds / 60);
+  const eqMarkup = '<span class="year-story-eq" aria-hidden="true"><i></i><i></i><i></i><i></i></span>';
 
   if (!report.plays && !report.totalSeconds) {
     return [{
       theme: 'theme-midnight',
       duration: 0,
+      sound: null,
       html: `<div class="year-story-inner center">
         <span class="year-story-kicker">ИТОГИ ${escapeHtml(year)} ГОДА</span>
         <div class="year-story-big-title">Ещё впереди</div>
@@ -1139,7 +1158,8 @@ function buildYearStorySlides(report) {
 
   slides.push({
     theme: theme(0),
-    duration: 5200,
+    duration: 5600,
+    sound: topTrack,
     html: `<div class="year-story-inner center">
       <span class="year-story-kicker">ИТОГИ ГОДА</span>
       <div class="year-story-giant-year">${escapeHtml(year)}</div>
@@ -1149,18 +1169,19 @@ function buildYearStorySlides(report) {
     </div>`,
   });
 
-  const minutes = Math.round(report.totalSeconds / 60);
   slides.push({
     theme: theme(1),
-    duration: 7000,
+    duration: 7400,
+    sound: fallbackSound,
     html: `<div class="year-story-inner">
       <span class="year-story-kicker">ЦИФРЫ ГОДА</span>
+      <div class="year-story-big-title">Твой год в цифрах</div>
       <div class="year-story-num-grid">
-        <div class="year-story-num wide"><strong>${minutes}</strong><span>${pluralBy(minutes, 'минута', 'минуты', 'минут')} прослушано</span></div>
-        <div class="year-story-num"><strong>${report.plays}</strong><span>${pluralBy(report.plays, 'прослушивание', 'прослушивания', 'прослушиваний')}</span></div>
-        <div class="year-story-num"><strong>${report.uniqueTracks}</strong><span>${pluralTracks(report.uniqueTracks)} разных</span></div>
-        <div class="year-story-num"><strong>${report.artists}</strong><span>${pluralBy(report.artists, 'исполнитель', 'исполнителя', 'исполнителей')}</span></div>
-        <div class="year-story-num"><strong>${report.days}</strong><span>${pluralBy(report.days, 'день', 'дня', 'дней')} с музыкой</span></div>
+        <div class="year-story-num wide"><strong data-count="${minutes}">${minutes}</strong><span>${pluralBy(minutes, 'минута', 'минуты', 'минут')} прослушано</span></div>
+        <div class="year-story-num"><strong data-count="${report.plays}">${report.plays}</strong><span>${pluralBy(report.plays, 'прослушивание', 'прослушивания', 'прослушиваний')}</span></div>
+        <div class="year-story-num"><strong data-count="${report.uniqueTracks}">${report.uniqueTracks}</strong><span>${pluralTracks(report.uniqueTracks)} разных</span></div>
+        <div class="year-story-num"><strong data-count="${report.artists}">${report.artists}</strong><span>${pluralBy(report.artists, 'исполнитель', 'исполнителя', 'исполнителей')}</span></div>
+        <div class="year-story-num"><strong data-count="${report.days}">${report.days}</strong><span>${pluralBy(report.days, 'день', 'дня', 'дней')} с музыкой</span></div>
       </div>
       ${report.estimated ? '<div class="year-story-footnote">Часть минут — оценка по длительности треков</div>' : ''}
     </div>`,
@@ -1170,7 +1191,8 @@ function buildYearStorySlides(report) {
     const item = report.topTrack;
     slides.push({
       theme: theme(2),
-      duration: 8500,
+      duration: 8800,
+      sound: topTrack,
       html: `<div class="year-story-inner center">
         <span class="year-story-kicker">ТРЕК ГОДА</span>
         ${storyTrackArt(item.track, 'year-story-art')}
@@ -1192,7 +1214,8 @@ function buildYearStorySlides(report) {
       </button>`).join('');
     slides.push({
       theme: theme(3),
-      duration: 9500,
+      duration: 9600,
+      sound: topTrack,
       html: `<div class="year-story-inner">
         <span class="year-story-kicker">ТОП ТРЕКОВ</span>
         <div class="year-story-big-title">Чаще всего включал</div>
@@ -1203,6 +1226,7 @@ function buildYearStorySlides(report) {
 
   if (report.topArtist) {
     const maxPlays = Math.max(...report.topArtists.map((item) => item.plays), 1);
+    const fav = report.topArtist.favorite;
     const rows = report.topArtists.slice(0, 5).map((item, index) => `
       <button class="year-story-row artist" data-story-action="artist" data-story-value="${escapeHtml(item.name)}">
         <span class="year-story-rank">${index + 1}</span>
@@ -1212,11 +1236,17 @@ function buildYearStorySlides(report) {
       </button>`).join('');
     slides.push({
       theme: theme(4),
-      duration: 8500,
+      duration: 9000,
+      sound: artistFav || topTrack,
       html: `<div class="year-story-inner">
         <span class="year-story-kicker">ИСПОЛНИТЕЛЬ ГОДА</span>
         <div class="year-story-big-title">${escapeHtml(report.topArtist.name)}</div>
         <div class="year-story-caption">${report.topArtist.plays} ${pluralBy(report.topArtist.plays, 'прослушивание', 'прослушивания', 'прослушиваний')} за год</div>
+        ${fav ? `<button class="year-story-fav" data-story-action="track" data-story-value="${escapeHtml(fav.track.id)}">
+          ${eqMarkup}
+          <span class="year-story-fav-text"><span>любимый трек у тебя</span><strong>${escapeHtml(fav.track.title)}</strong></span>
+          <span class="year-story-fav-count">${fav.plays} ${pluralBy(fav.plays, 'раз', 'раза', 'раз')}</span>
+        </button>` : ''}
         <div class="year-story-rows">${rows}</div>
       </div>`,
     });
@@ -1224,9 +1254,11 @@ function buildYearStorySlides(report) {
 
   if (report.topPlaylists[0]) {
     const item = report.topPlaylists[0];
+    const fav = item.favorite;
     slides.push({
       theme: theme(5),
-      duration: 7200,
+      duration: 7600,
+      sound: playlistFav || fallbackSound,
       html: `<div class="year-story-inner center">
         <span class="year-story-kicker">ЛЮБИМАЯ ПОДБОРКА</span>
         <span class="year-story-cover-wrap" data-open-playlist="${escapeHtml(item.name)}" data-playlist="${escapeHtml(item.name)}" data-story-action="playlist" data-story-value="${escapeHtml(item.name)}">
@@ -1234,6 +1266,10 @@ function buildYearStorySlides(report) {
         </span>
         <div class="year-story-big-title">${escapeHtml(item.name)}</div>
         <div class="year-story-badge">${item.plays} ${pluralBy(item.plays, 'прослушивание', 'прослушивания', 'прослушиваний')}</div>
+        ${fav ? `<button class="year-story-fav compact" data-story-action="track" data-story-value="${escapeHtml(fav.track.id)}">
+          ${eqMarkup}
+          <span class="year-story-fav-text"><span>чаще всего из неё</span><strong>${escapeHtml(fav.track.title)}</strong></span>
+        </button>` : ''}
         <button class="year-story-btn ghost" data-story-action="playlist" data-story-value="${escapeHtml(item.name)}">Открыть подборку</button>
       </div>`,
     });
@@ -1244,6 +1280,7 @@ function buildYearStorySlides(report) {
     slides.push({
       theme: theme(6),
       duration: 9000,
+      sound: fallbackSound,
       html: `<div class="year-story-inner">
         <span class="year-story-kicker">ПРИКОЛЫ ГОДА</span>
         <div class="year-story-big-title">Самое заметное</div>
@@ -1260,7 +1297,8 @@ function buildYearStorySlides(report) {
     const bestMonth = report.months.indexOf(Math.max(...report.months));
     slides.push({
       theme: theme(7),
-      duration: 8000,
+      duration: 8400,
+      sound: fallbackSound,
       html: `<div class="year-story-inner">
         <span class="year-story-kicker">ПО МЕСЯЦАМ</span>
         <div class="year-story-big-title">Как шёл год</div>
@@ -1273,6 +1311,7 @@ function buildYearStorySlides(report) {
   slides.push({
     theme: theme(8),
     duration: 0,
+    sound: topTrack,
     html: `<div class="year-story-inner center">
       <span class="year-story-kicker">ИТОГИ ${escapeHtml(year)} ГОДА</span>
       <div class="year-story-headline">Это был твой год</div>
@@ -1307,6 +1346,170 @@ function loadYearStory(year) {
   queuePlaylistCovers();
 }
 
+// Фоновая музыка сторис: отдельный Audio, чтобы не сбивать основной плеер
+// и статистику прослушиваний. Громкость плавно нарастает и затухает.
+const STORY_VOLUME = 0.4;
+const storyPlayer = { audio: null, key: '', fadeTimer: 0, token: 0, countersTimer: 0, countersToken: 0 };
+
+function storySoundOn() {
+  return localStorage.getItem('yearStorySound') !== 'off';
+}
+
+function updateStorySoundButton() {
+  const button = $('#year-story-sound');
+  if (!button) return;
+  const on = storySoundOn();
+  button.textContent = on ? '🔊' : '🔇';
+  button.title = on ? 'Выключить фоновую музыку' : 'Включить фоновую музыку';
+  button.setAttribute('aria-pressed', on ? 'true' : 'false');
+}
+
+function updateStoryNow(track, on) {
+  const chip = $('#year-story-now');
+  const text = $('#year-story-now-text');
+  if (!chip || !text) return;
+  if (!on || !track) {
+    chip.hidden = true;
+    text.textContent = '';
+    return;
+  }
+  text.textContent = `${track.artist || 'Без исполнителя'} — ${track.title || ''}`;
+  chip.hidden = false;
+}
+
+function fadeStoryVolume(from, to, done) {
+  const audioEl = storyPlayer.audio;
+  if (!audioEl) { if (done) done(); return; }
+  clearInterval(storyPlayer.fadeTimer);
+  const token = ++storyPlayer.token;
+  const startedAt = Date.now();
+  const duration = 320;
+  audioEl.volume = Math.max(0, Math.min(1, from));
+  storyPlayer.fadeTimer = setInterval(() => {
+    if (token !== storyPlayer.token || !storyPlayer.audio || storyPlayer.audio !== audioEl) {
+      clearInterval(storyPlayer.fadeTimer);
+      return;
+    }
+    const ratio = Math.min(1, (Date.now() - startedAt) / duration);
+    audioEl.volume = Math.max(0, Math.min(1, from + (to - from) * ratio));
+    if (ratio >= 1) {
+      clearInterval(storyPlayer.fadeTimer);
+      if (done) done();
+    }
+  }, 40);
+}
+
+function stopStorySound({ hard = false } = {}) {
+  const audioEl = storyPlayer.audio;
+  clearInterval(storyPlayer.fadeTimer);
+  storyPlayer.token += 1;
+  storyPlayer.key = '';
+  updateStoryNow(null, false);
+  if (!audioEl) return;
+  const finish = () => {
+    audioEl.pause();
+    try { audioEl.removeAttribute('src'); audioEl.load(); } catch {}
+  };
+  if (hard) {
+    finish();
+    storyPlayer.audio = null;
+    return;
+  }
+  fadeStoryVolume(audioEl.volume, 0, finish);
+}
+
+function playStorySound(track, { force = false } = {}) {
+  const story = state.yearStory;
+  if (!story) return;
+  if (!track || !track.url || !storySoundOn()) {
+    stopStorySound({ hard: true });
+    return;
+  }
+  const key = track.key || track.id || track.url;
+  if (!force && key === storyPlayer.key && storyPlayer.audio) {
+    const existing = storyPlayer.audio;
+    if (!story.paused && existing.paused) {
+      existing.play().catch(() => {});
+      fadeStoryVolume(existing.volume, STORY_VOLUME);
+    }
+    updateStoryNow(track, true);
+    return;
+  }
+  clearInterval(storyPlayer.fadeTimer);
+  storyPlayer.token += 1;
+  const audioEl = storyPlayer.audio || new Audio();
+  storyPlayer.audio = audioEl;
+  storyPlayer.key = key;
+  audioEl.loop = true;
+  audioEl.preload = 'auto';
+  const sameSource = audioEl.getAttribute('src') === track.url && !force;
+  if (!sameSource) {
+    audioEl.src = track.url;
+    audioEl.currentTime = 0;
+  }
+  audioEl.volume = force || sameSource ? 0 : Math.min(STORY_VOLUME, Math.max(0, audioEl.volume));
+  const start = () => {
+    if (storyPlayer.audio !== audioEl) return;
+    if (story?.paused) {
+      if (storyPlayer.key === key) audioEl.volume = STORY_VOLUME;
+      return;
+    }
+    audioEl.play().then(() => {
+      if (storyPlayer.audio === audioEl && storyPlayer.key === key) fadeStoryVolume(audioEl.volume, STORY_VOLUME);
+    }).catch(() => {});
+  };
+  try {
+    if (audioEl.readyState >= 1) start();
+    else {
+      audioEl.addEventListener('loadedmetadata', start, { once: true });
+      audioEl.load();
+    }
+  } catch {}
+  updateStoryNow(track, true);
+}
+
+function toggleStorySound() {
+  const on = !storySoundOn();
+  localStorage.setItem('yearStorySound', on ? 'on' : 'off');
+  updateStorySoundButton();
+  const story = state.yearStory;
+  if (!story) return;
+  if (!on) {
+    stopStorySound({ hard: true });
+    return;
+  }
+  const slide = story.slides[story.index];
+  if (slide?.sound) playStorySound(slide.sound, { force: true });
+}
+
+function clearStoryCounters() {
+  clearInterval(storyPlayer.countersTimer);
+  storyPlayer.countersToken += 1;
+}
+
+// Цифры на слайде «в цифрах» набегают от нуля до значения.
+function startStoryCounters(host) {
+  clearInterval(storyPlayer.countersTimer);
+  const token = ++storyPlayer.countersToken;
+  const nodes = [...(host?.querySelectorAll('[data-count]') || [])];
+  if (!nodes.length) return;
+  const targets = nodes.map((node) => ({ node, value: Number(node.dataset.count) || 0 }));
+  for (const item of targets) item.node.textContent = '0';
+  const startedAt = Date.now();
+  const duration = 1100;
+  storyPlayer.countersTimer = setInterval(() => {
+    if (token !== storyPlayer.countersToken) { clearInterval(storyPlayer.countersTimer); return; }
+    const ratio = Math.min(1, (Date.now() - startedAt) / duration);
+    const eased = 1 - (1 - ratio) ** 3;
+    for (const item of targets) {
+      const value = Math.round(item.value * eased);
+      item.node.textContent = String(value);
+      if (ratio >= 1) item.node.textContent = String(item.value);
+    }
+    if (ratio >= 1) clearInterval(storyPlayer.countersTimer);
+  }, 50);
+}
+
 function openYearStory(year) {
   if (!state.library) return;
   const overlay = $('#year-story');
@@ -1316,7 +1519,13 @@ function openYearStory(year) {
     ? year
     : (years.find(yearHasData) || String(new Date().getFullYear()));
   if (!state.yearStory) {
-    state.yearStory = { index: 0, paused: false, timer: 0, duration: 0, startedAt: 0, remaining: 0 };
+    state.yearStory = { index: 0, paused: false, timer: 0, duration: 0, startedAt: 0, remaining: 0, resumeMain: false, soundKey: '' };
+  }
+  // Пока идёт сторис, основной плеер молчит: на фоне звучит отдельная
+  // подборка (трек года, любимый трек исполнителя и т.д.).
+  if (audio && !audio.paused) {
+    state.yearStory.resumeMain = true;
+    audio.pause();
   }
   state.yearStory.years = years;
   state.yearStory.index = 0;
@@ -1328,19 +1537,27 @@ function openYearStory(year) {
   const progress = $('#year-story-progress');
   if (progress) progress.innerHTML = '';
   loadYearStory(chosen);
+  updateStorySoundButton();
   if (progress) {
     progress.innerHTML = state.yearStory.slides.map(() => '<span class="year-story-seg"><span></span></span>').join('');
   }
   storyShowSlide(0);
 }
 
-function closeYearStory() {
+function closeYearStory({ resumeMain = true } = {}) {
   const story = state.yearStory;
   if (story) clearInterval(story.timer);
+  clearStoryCounters();
+  stopStorySound({ hard: true });
+  const shouldResume = resumeMain && !!story?.resumeMain;
   state.yearStory = null;
   const overlay = $('#year-story');
   if (overlay) overlay.hidden = true;
+  const card = $('#year-story-card');
+  if (card) card.classList.remove('paused');
   document.body.classList.remove('year-story-open');
+  // Если до открытия сторис играла музыка — продолжаем с того же места.
+  if (shouldResume && state.current && audio.getAttribute('src') && audio.paused) audio.play().catch(() => {});
   if (isHome()) renderYearPromo();
 }
 
@@ -1369,7 +1586,7 @@ function yearStoryTick() {
   }
 }
 
-function storyShowSlide(index) {
+function storyShowSlide(index, direction = 'next', { forceSound = false } = {}) {
   const story = state.yearStory;
   if (!story) return;
   const overlay = $('#year-story');
@@ -1379,13 +1596,15 @@ function storyShowSlide(index) {
   story.index = index;
   const slide = story.slides[index];
   const card = $('#year-story-card');
-  if (card) card.className = `year-story-card ${slide.theme || 'theme-violet'}`;
+  if (card) {
+    card.className = `year-story-card ${slide.theme || 'theme-violet'}${story.paused ? ' paused' : ''}`;
+  }
   const host = $('#year-story-slide');
   if (host) {
     host.innerHTML = slide.html;
-    host.classList.remove('enter');
+    host.classList.remove('enter', 'from-next', 'from-prev');
     void host.offsetWidth;
-    host.classList.add('enter');
+    host.classList.add('enter', direction === 'prev' ? 'from-prev' : 'from-next');
   }
   const segments = [...($('#year-story-progress')?.children || [])].map((segment) => segment.querySelector('span'));
   segments.forEach((bar, i) => { if (bar) bar.style.width = i < index ? '100%' : '0%'; });
@@ -1397,6 +1616,8 @@ function storyShowSlide(index) {
     pause.textContent = story.paused ? '▶' : '❚❚';
     pause.title = story.paused ? 'Продолжить' : 'Пауза';
   }
+  startStoryCounters(host);
+  playStorySound(slide.sound, { force: forceSound });
   startYearStoryTimer();
 }
 
@@ -1404,9 +1625,9 @@ function storyNavigate(delta) {
   const story = state.yearStory;
   if (!story) return;
   const index = story.index + delta;
-  if (index < 0) { storyShowSlide(0); return; }
+  if (index < 0) { storyShowSlide(0, 'prev'); return; }
   if (index >= story.slides.length) { closeYearStory(); return; }
-  storyShowSlide(index);
+  storyShowSlide(index, delta < 0 ? 'prev' : 'next');
 }
 
 function setYearStoryPaused(paused) {
@@ -1420,11 +1641,15 @@ function setYearStoryPaused(paused) {
     story.remaining = Math.max(0, story.duration - elapsed);
     story.paused = true;
     clearInterval(story.timer);
+    if (storyPlayer.audio) storyPlayer.audio.pause();
   } else {
     story.paused = false;
     story.startedAt = Date.now() - (story.duration - story.remaining);
     story.timer = setInterval(yearStoryTick, 80);
+    if (storySoundOn() && storyPlayer.audio) storyPlayer.audio.play().catch(() => {});
   }
+  const card = $('#year-story-card');
+  if (card) card.classList.toggle('paused', story.paused);
   if (pause) {
     pause.textContent = story.paused ? '▶' : '❚❚';
     pause.title = story.paused ? 'Продолжить' : 'Пауза';
@@ -1440,7 +1665,7 @@ function cycleYearStory() {
   localStorage.setItem('yearView', next);
   localStorage.setItem(`yearStorySeen:${next}`, '1');
   loadYearStory(next);
-  storyShowSlide(0);
+  storyShowSlide(0, 'next', { forceSound: true });
 }
 
 function refreshYearStory() {
@@ -1454,7 +1679,7 @@ function refreshYearStory() {
 function storyPlayTrack(id) {
   const story = state.yearStory;
   const list = story?.report?.topTracks?.map((item) => item.track) || [];
-  closeYearStory();
+  closeYearStory({ resumeMain: false });
   playTrackById(id, list.length ? list : uniqueTracks());
 }
 
@@ -2662,8 +2887,9 @@ $('#year-promo')?.addEventListener('click', () => {
   const promo = $('#year-promo');
   openYearStory(promo?.dataset.year || null);
 });
-$('#year-story-close')?.addEventListener('click', closeYearStory);
+$('#year-story-close')?.addEventListener('click', () => closeYearStory());
 $('#year-story-pause')?.addEventListener('click', () => setYearStoryPaused(!state.yearStory?.paused));
+$('#year-story-sound')?.addEventListener('click', toggleStorySound);
 $('#year-story-prev')?.addEventListener('click', () => storyNavigate(-1));
 $('#year-story-next')?.addEventListener('click', () => storyNavigate(1));
 $('#year-story-year')?.addEventListener('click', cycleYearStory);
@@ -2684,12 +2910,12 @@ $('#year-story-slide')?.addEventListener('click', (event) => {
   const kind = action.dataset.storyAction;
   const value = action.dataset.storyValue || '';
   if (kind === 'close') closeYearStory();
-  else if (kind === 'replay') { loadYearStory(state.yearStory?.year); storyShowSlide(0); }
+  else if (kind === 'replay') { loadYearStory(state.yearStory?.year); storyShowSlide(0, 'next', { forceSound: true }); }
   else if (kind === 'track') storyPlayTrack(value);
   else if (kind === 'artist') { closeYearStory(); openArtist(value); }
   else if (kind === 'playlist') { closeYearStory(); openPlaylist(value); }
   else if (kind === 'play-all') {
-    closeYearStory();
+    closeYearStory({ resumeMain: false });
     playCollection(uniqueTracks().filter((track) => track.inMyMusic !== false));
   }
 });

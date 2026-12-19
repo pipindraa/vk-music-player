@@ -474,10 +474,13 @@
   <!-- Итоги года: сторис-слайдшоу, открывается событием с главной, а не вкладкой. -->
   <div class="year-story" id="year-story" hidden role="dialog" aria-modal="true" aria-label="Итоги года">
     <div class="year-story-card theme-violet" id="year-story-card">
+      <div class="year-story-bg" aria-hidden="true"><i></i><i></i><i></i></div>
+      <div class="year-story-fx" aria-hidden="true"><span>♪</span><span>♫</span><span>✦</span><span>♫</span><span>♪</span><span>✦</span></div>
       <div class="year-story-progress" id="year-story-progress"></div>
       <div class="year-story-top">
         <button class="year-story-year" id="year-story-year" title="Сменить год">2026</button>
         <div class="year-story-controls">
+          <button class="year-story-icon" id="year-story-sound" title="Выключить фоновую музыку">🔊</button>
           <button class="year-story-icon" id="year-story-pause" title="Пауза">❚❚</button>
           <button class="year-story-icon" id="year-story-close" title="Закрыть">×</button>
         </div>
@@ -485,6 +488,10 @@
       <div class="year-story-slide" id="year-story-slide"></div>
       <button class="year-story-arrow prev" id="year-story-prev" title="Назад" aria-label="Назад">‹</button>
       <button class="year-story-arrow next" id="year-story-next" title="Далее" aria-label="Далее">›</button>
+      <div class="year-story-now" id="year-story-now" hidden>
+        <span class="year-story-eq" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+        <span class="year-story-now-text" id="year-story-now-text"></span>
+      </div>
       <div class="year-story-hint">← → листать · пробел — пауза · Esc — закрыть</div>
     </div>
   </div>
