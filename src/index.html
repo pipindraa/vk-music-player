@@ -25,7 +25,6 @@
         <button class="nav-item" data-view="artists"><span class="nav-icon">☺</span>Музыканты</button>
         <button class="nav-item" data-view="recent"><span class="nav-icon">◷</span>Недавно слушали</button>
         <button class="nav-item" data-view="playlists"><span class="nav-icon">☰</span>Плейлисты</button>
-        <button class="nav-item" data-view="year"><span class="nav-icon">✦</span>Итоги года</button>
         <button class="nav-item" data-view="notInVk" hidden><span class="nav-icon">⇄</span>Не в ВК<span class="nav-count" id="not-in-vk-count"></span></button>
         <button class="nav-item nav-settings" data-view="settings"><span class="nav-icon">⚙</span>Настройки</button>
       </nav>
@@ -65,6 +64,7 @@
 
       <section class="home" id="home-sections" hidden>
         <div class="stats-strip" id="home-stats"></div>
+        <button class="year-promo" id="year-promo" hidden></button>
 
         <div class="home-columns">
           <section class="home-card">
@@ -135,11 +135,6 @@
           <button class="text-button" id="playlist-create-page" title="Создать свой плейлист">＋ Новый плейлист</button>
         </div>
         <div class="playlist-grid wide" id="playlists-page-grid"></div>
-      </section>
-
-      <section class="year-page" id="year-page" hidden>
-        <div class="year-topbar" id="year-tabs" hidden></div>
-        <div class="year-body" id="year-body"></div>
       </section>
 
       <section class="settings-page" id="settings-page" hidden>
@@ -473,6 +468,24 @@
           <button class="primary-button" id="custom-theme-save">Сохранить и применить</button>
         </div>
       </div>
+    </div>
+  </div>
+
+  <!-- Итоги года: сторис-слайдшоу, открывается событием с главной, а не вкладкой. -->
+  <div class="year-story" id="year-story" hidden role="dialog" aria-modal="true" aria-label="Итоги года">
+    <div class="year-story-card theme-violet" id="year-story-card">
+      <div class="year-story-progress" id="year-story-progress"></div>
+      <div class="year-story-top">
+        <button class="year-story-year" id="year-story-year" title="Сменить год">2026</button>
+        <div class="year-story-controls">
+          <button class="year-story-icon" id="year-story-pause" title="Пауза">❚❚</button>
+          <button class="year-story-icon" id="year-story-close" title="Закрыть">×</button>
+        </div>
+      </div>
+      <div class="year-story-slide" id="year-story-slide"></div>
+      <button class="year-story-arrow prev" id="year-story-prev" title="Назад" aria-label="Назад">‹</button>
+      <button class="year-story-arrow next" id="year-story-next" title="Далее" aria-label="Далее">›</button>
+      <div class="year-story-hint">← → листать · пробел — пауза · Esc — закрыть</div>
     </div>
   </div>
 

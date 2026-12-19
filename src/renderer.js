@@ -368,7 +368,6 @@ function sectionTitle() {
   if (state.artist) return state.artist;
   if (state.view === 'recent') return 'Недавно слушали';
   if (state.view === 'playlists') return 'Плейлисты';
-  if (state.view === 'year') return `Итоги ${state.yearView || new Date().getFullYear()} года`;
   if (state.view === 'myMusic') return 'Моя музыка';
   if (state.view === 'notInVk') return 'Не в ВК';
   if (state.view === 'artists') return 'Музыканты';
@@ -439,14 +438,8 @@ function updateHeader(tracks) {
     actions.hidden = home
       || (state.view === 'artists' && !state.artist)
       || (state.view === 'playlists' && !state.playlist)
-      || state.view === 'year'
       || state.view === 'settings'
       || Boolean(state.library?.folderMissing);
-  }
-  if (state.view === 'year') {
-    $('#hero-subtitle').textContent = 'Сколько ты слушал за год, что было чаще всего и другие приколы';
-    if (eyebrow) eyebrow.textContent = 'ИТОГИ ГОДА';
-    return;
   }
   if (state.view === 'settings') {
     $('#hero-subtitle').textContent = state.library?.folderMissing
@@ -685,6 +678,7 @@ function renderHome() {
   if (!isHome()) return;
 
   renderHomeStats();
+  renderYearPromo();
   renderHomeTop();
   renderHomeTopArtists();
   renderHomeRecent();
@@ -826,6 +820,7 @@ function renderHomeRecent() {
 // ---- Итоги года -------------------------------------------------------------
 
 const YEAR_MONTHS = ['янв', 'фев', 'мар', 'апр', 'май', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'];
+const YEAR_MONTHS_IN = ['январе', 'феврале', 'марте', 'апреле', 'мае', 'июне', 'июле', 'августе', 'сентябре', 'октябре', 'ноябре', 'декабре'];
 const YEAR_WEEKDAYS = ['Понедельник', 'Вторник', 'Среда', 'Четверг', 'Пятница', 'Суббота', 'Воскресенье'];
 const UNKNOWN_ARTIST_NAME = 'Неизвестный исполнитель';
 
@@ -855,7 +850,8 @@ async function ensureKnownDurations() {
     const result = await window.musicAPI.getKnownDurations?.();
     if (result?.durations && typeof result.durations === 'object') state.knownDurations = result.durations;
   } catch { /* без оценок длительности обойдёмся средним значением */ }
-  if (state.view === 'year') renderYearPage();
+  if (state.yearStory) refreshYearStory();
+  else if (state.library && isHome()) renderYearPromo();
 }
 
 function yearHasData(year) {
@@ -1035,87 +1031,63 @@ function buildYearReport(year) {
   };
 }
 
-function renderYearPage() {
-  const page = $('#year-page');
-  if (!page) return;
-  const active = state.view === 'year';
-  page.hidden = !active;
-  if (!active) return;
-  ensureKnownDurations();
+// ---- Итоги года: событие-сторис ---------------------------------------------
+//
+// «Итоги года» — не постоянный раздел меню, а событие: на главной появляется
+// карточка-приглашение, а по клику открывается маленькое вертикальное
+// слайдшоу, как сторис в ВК. Слайды листаются сами, с полосками прогресса;
+// можно листать стрелками, ставить на паузу и закрыть в любой момент.
 
-  const years = availableYears();
-  let year = state.yearView;
-  if (!year || !years.includes(year)) {
-    year = years.find(yearHasData) || String(new Date().getFullYear());
-    state.yearView = year;
-    localStorage.setItem('yearView', year);
-  }
-  const tabBox = $('#year-tabs');
-  if (tabBox) {
-    tabBox.hidden = years.length <= 1;
-    tabBox.innerHTML = years.length > 1
-      ? `<div class="range-tabs">${years.map((item) => `<button data-year="${escapeHtml(item)}" class="${item === year ? 'active' : ''}">${escapeHtml(item)}</button>`).join('')}</div>`
-      : '';
-  }
-  renderYearReport(year);
+const YEAR_STORY_THEMES = ['theme-violet', 'theme-sunset', 'theme-ocean', 'theme-neon', 'theme-ember', 'theme-berry', 'theme-forest', 'theme-midnight'];
+
+// Год, за который уже есть что показать. Свежий год важнее прошлого.
+function latestYearWithData() {
+  return availableYears().find((year) => {
+    const report = buildYearReport(year);
+    return report.plays > 0 || report.totalSeconds > 0;
+  }) || null;
 }
 
-function renderYearReport(year) {
-  const body = $('#year-body');
-  if (!body) return;
-  const report = buildYearReport(year);
-  if (!report.plays && !report.totalSeconds) {
-    state.yearTop = [];
-    body.innerHTML = `
-      <div class="home-empty year-empty">
-        <strong>Итоги ${escapeHtml(year)} года ещё впереди</strong>
-        <span>Включите пару треков — и здесь появится, сколько вы слушали, что было чаще всего и другие приколы.</span>
-        <button class="secondary-button" data-year-play>▶ Включить музыку</button>
-      </div>`;
+// Маленькие полоски по месяцам прямо на карточке-приглашении.
+function promoBarsMarkup(report) {
+  const max = Math.max(...report.months, 1);
+  return `<span class="year-promo-bars" aria-hidden="true">${report.months
+    .map((seconds) => `<span style="height:${seconds > 0 ? Math.max(8, Math.round(seconds / max * 100)) : 5}%"></span>`)
+    .join('')}</span>`;
+}
+
+// Карточка-приглашение на главной. Пока итогов нет — её не видно: пустое
+// событие только мешает.
+function renderYearPromo() {
+  const promo = $('#year-promo');
+  if (!promo) return;
+  const year = state.library ? latestYearWithData() : null;
+  const report = year ? buildYearReport(year) : null;
+  if (!year || !report || (!report.plays && !report.totalSeconds)) {
+    promo.hidden = true;
+    promo.innerHTML = '';
     return;
   }
-  state.yearTop = report.topTracks.map((item) => item.track);
-  queueCoverPrefetch(state.yearTop);
+  const seen = localStorage.getItem(`yearStorySeen:${year}`) === '1';
+  promo.hidden = false;
+  promo.dataset.year = year;
+  promo.innerHTML = `
+    <span class="year-promo-copy">
+      <span class="year-promo-kicker">✦ ИТОГИ ${escapeHtml(year)} ГОДА${seen ? '' : '<span class="year-promo-new">Новое</span>'}</span>
+      <span class="year-promo-title">Твой год в музыке</span>
+      <span class="year-promo-sub">${escapeHtml(formatListenTime(report.totalSeconds))} · ${report.plays} ${pluralBy(report.plays, 'прослушивание', 'прослушивания', 'прослушиваний')} · ${report.uniqueTracks} ${pluralTracks(report.uniqueTracks)}</span>
+    </span>
+    ${promoBarsMarkup(report)}
+    <span class="year-promo-go">▶ Смотреть</span>`;
+}
 
-  const topTracksHtml = report.topTracks.map((item, index) => `
-    <button class="top-track" data-year-track="${escapeHtml(item.track.id)}" data-track-id="${escapeHtml(item.track.id)}" title="${escapeHtml(formatListenTime(item.seconds))}">
-      <span class="top-rank">${index + 1}</span>
-      ${artMarkup(item.track, 'mini-art top-art', { editable: false })}
-      <span class="top-text"><strong>${escapeHtml(item.track.title)}</strong><span>${escapeHtml(item.track.artist)}</span></span>
-      <span class="top-count">${item.plays} ${pluralBy(item.plays, 'раз', 'раза', 'раз')}</span>
-    </button>`).join('');
-
-  const maxArtistPlays = Math.max(...report.topArtists.map((item) => item.plays), 1);
-  const topArtistsHtml = report.topArtists.map((item) => `
-    <button class="bar-row" data-year-artist="${escapeHtml(item.name)}">
-      <span class="bar-name">${escapeHtml(item.name)}</span>
-      <span class="bar-count">${item.plays}</span>
-      <span class="bar-track"><span class="bar-fill" style="width:${Math.max(6, Math.round(item.plays / maxArtistPlays * 100))}%"></span></span>
-    </button>`).join('') || '<div class="home-empty"><span>Пока пусто</span></div>';
-
-  const maxPlaylistPlays = Math.max(...report.topPlaylists.map((item) => item.plays), 1);
-  const topPlaylistsHtml = report.topPlaylists.length
-    ? report.topPlaylists.map((item) => `
-      <button class="bar-row" data-year-playlist="${escapeHtml(item.name)}">
-        <span class="bar-name">${escapeHtml(item.name)}</span>
-        <span class="bar-count">${item.plays}</span>
-        <span class="bar-track"><span class="bar-fill" style="width:${Math.max(6, Math.round(item.plays / maxPlaylistPlays * 100))}%"></span></span>
-      </button>`).join('')
-    : '<div class="home-empty"><span>Прослушанные треки пока не входят ни в одну подборку</span></div>';
-
+function yearFacts(report) {
   const facts = [];
   if (report.topDay) {
     facts.push({ icon: '🔥', title: 'Самый активный день', text: `${formatDayLabel(report.topDay.day)} — ${formatListenTime(report.topDay.seconds)}` });
   }
-  if (report.topTrack) {
-    facts.push({ icon: '🎧', title: 'Трек года', text: `${report.topTrack.track.artist} — ${report.topTrack.track.title}` });
-  }
   if (report.topArtist) {
     facts.push({ icon: '🎤', title: 'Исполнитель года', text: `${report.topArtist.name} — ${report.topArtist.plays} ${pluralBy(report.topArtist.plays, 'прослушивание', 'прослушивания', 'прослушиваний')}` });
-  }
-  if (report.topPlaylists[0]) {
-    const plays = report.topPlaylists[0].plays;
-    facts.push({ icon: '💿', title: 'Любимая подборка', text: `${report.topPlaylists[0].name} — ${plays} ${pluralBy(plays, 'прослушивание', 'прослушивания', 'прослушиваний')}` });
   }
   if (report.hasHours && report.topHour >= 0) {
     facts.push({ icon: '⏰', title: 'Любимое время', text: `Чаще всего музыка играет в ${String(report.topHour).padStart(2, '0')}:00` });
@@ -1129,55 +1101,361 @@ function renderYearReport(year) {
   if (report.days > 0) {
     facts.push({ icon: '📊', title: 'В среднем за день с музыкой', text: formatListenTime(report.avgDaySeconds) });
   }
+  return facts;
+}
 
-  const maxMonth = Math.max(...report.months, 1);
-  const monthsHtml = report.months.map((sec, index) => `
-    <div class="year-month${sec > 0 ? ' has' : ''}" title="${YEAR_MONTHS[index]}: ${escapeHtml(sec > 0 ? formatListenTime(sec) : '—')}">
-      <span class="year-month-bar"><span style="height:${sec > 0 ? Math.max(5, Math.round(sec / maxMonth * 100)) : 0}%"></span></span>
-      <span class="year-month-label">${YEAR_MONTHS[index]}</span>
-    </div>`).join('');
+function yearMonthBarsMarkup(report) {
+  const max = Math.max(...report.months, 1);
+  return report.months.map((seconds, index) => `
+    <span class="year-story-month${seconds > 0 ? ' has' : ''}" title="${YEAR_MONTHS[index]}: ${escapeHtml(seconds > 0 ? formatListenTime(seconds) : '—')}">
+      <span class="year-story-month-bar"><span style="height:${seconds > 0 ? Math.max(5, Math.round(seconds / max * 100)) : 0}%"></span></span>
+      <span class="year-story-month-label">${YEAR_MONTHS[index]}</span>
+    </span>`).join('');
+}
 
-  body.innerHTML = `
-    <section class="year-banner">
-      <div class="year-banner-copy">
-        <span class="eyebrow">ТВОЙ ГОД В МУЗЫКЕ</span>
-        <strong class="year-headline">${escapeHtml(formatListenTime(report.totalSeconds))}</strong>
-        <span class="year-banner-sub">${report.plays} ${pluralBy(report.plays, 'прослушивание', 'прослушивания', 'прослушиваний')} · ${report.uniqueTracks} ${pluralTracks(report.uniqueTracks)} · ${report.artists} ${pluralBy(report.artists, 'исполнитель', 'исполнителя', 'исполнителей')}</span>
+function storyTrackArt(track, className = 'story-row-art') {
+  return `<span class="year-story-artwrap" data-track-id="${escapeHtml(track.id)}">${artMarkup(track, `mini-art ${className}`, { editable: false })}</span>`;
+}
+
+// Все слайды собираются из уже готового отчёта: так один и тот же расчёт
+// кормит и карточку на главной, и само слайдшоу.
+function buildYearStorySlides(report) {
+  const year = report.year;
+  const slides = [];
+  const theme = (index) => YEAR_STORY_THEMES[index % YEAR_STORY_THEMES.length];
+
+  if (!report.plays && !report.totalSeconds) {
+    return [{
+      theme: 'theme-midnight',
+      duration: 0,
+      html: `<div class="year-story-inner center">
+        <span class="year-story-kicker">ИТОГИ ${escapeHtml(year)} ГОДА</span>
+        <div class="year-story-big-title">Ещё впереди</div>
+        <div class="year-story-caption">Включи пару треков — и здесь появится, сколько ты слушал, что было чаще всего и другие приколы.</div>
+        <button class="year-story-btn" data-story-action="play-all">▶ Включить музыку</button>
+      </div>`,
+    }];
+  }
+
+  slides.push({
+    theme: theme(0),
+    duration: 5200,
+    html: `<div class="year-story-inner center">
+      <span class="year-story-kicker">ИТОГИ ГОДА</span>
+      <div class="year-story-giant-year">${escapeHtml(year)}</div>
+      <div class="year-story-headline">${escapeHtml(formatListenTime(report.totalSeconds))}</div>
+      <div class="year-story-caption">в музыке · ${report.plays} ${pluralBy(report.plays, 'прослушивание', 'прослушивания', 'прослушиваний')}</div>
+      <div class="year-story-swipe">Листай, чтобы увидеть свой год →</div>
+    </div>`,
+  });
+
+  const minutes = Math.round(report.totalSeconds / 60);
+  slides.push({
+    theme: theme(1),
+    duration: 7000,
+    html: `<div class="year-story-inner">
+      <span class="year-story-kicker">ЦИФРЫ ГОДА</span>
+      <div class="year-story-num-grid">
+        <div class="year-story-num wide"><strong>${minutes}</strong><span>${pluralBy(minutes, 'минута', 'минуты', 'минут')} прослушано</span></div>
+        <div class="year-story-num"><strong>${report.plays}</strong><span>${pluralBy(report.plays, 'прослушивание', 'прослушивания', 'прослушиваний')}</span></div>
+        <div class="year-story-num"><strong>${report.uniqueTracks}</strong><span>${pluralTracks(report.uniqueTracks)} разных</span></div>
+        <div class="year-story-num"><strong>${report.artists}</strong><span>${pluralBy(report.artists, 'исполнитель', 'исполнителя', 'исполнителей')}</span></div>
+        <div class="year-story-num"><strong>${report.days}</strong><span>${pluralBy(report.days, 'день', 'дня', 'дней')} с музыкой</span></div>
       </div>
-      <div class="year-banner-year" aria-hidden="true">${escapeHtml(year)}</div>
-    </section>
-    <div class="stats-strip year-stats">
-      <div class="stat-card"><span class="stat-value">${Math.round(report.totalSeconds / 60)}</span><span class="stat-label">минут прослушано</span></div>
-      <div class="stat-card"><span class="stat-value">${report.plays}</span><span class="stat-label">${pluralBy(report.plays, 'прослушивание', 'прослушивания', 'прослушиваний')}</span></div>
-      <div class="stat-card"><span class="stat-value">${report.uniqueTracks}</span><span class="stat-label">${pluralTracks(report.uniqueTracks)} разных</span></div>
-      <div class="stat-card"><span class="stat-value">${report.artists}</span><span class="stat-label">${pluralBy(report.artists, 'исполнитель', 'исполнителя', 'исполнителей')}</span></div>
-      <div class="stat-card"><span class="stat-value">${report.days}</span><span class="stat-label">${pluralBy(report.days, 'день', 'дня', 'дней')} с музыкой</span></div>
-    </div>
-    <div class="home-columns year-columns">
-      <section class="home-card year-card">
-        <div class="card-head"><div class="card-copy"><h2>Топ треков года</h2><span class="card-note">чаще всего включал в ${escapeHtml(year)}</span></div></div>
-        <div class="top-list">${topTracksHtml || '<div class="home-empty"><span>Пока пусто</span></div>'}</div>
-      </section>
-      <section class="home-card year-card">
-        <div class="card-head"><div class="card-copy"><h2>Любимые исполнители</h2><span class="card-note">по числу прослушиваний</span></div></div>
-        <div class="bar-list">${topArtistsHtml}</div>
-      </section>
-    </div>
-    <div class="home-columns year-columns">
-      <section class="home-card year-card">
-        <div class="card-head"><div class="card-copy"><h2>Любимые подборки</h2><span class="card-note">прослушивания треков из подборок</span></div></div>
-        <div class="bar-list">${topPlaylistsHtml}</div>
-      </section>
-      <section class="home-card year-card">
-        <div class="card-head"><div class="card-copy"><h2>Приколы года</h2><span class="card-note">самое заметное за ${escapeHtml(year)}</span></div></div>
-        <div class="year-facts">${facts.map((fact) => `<div class="year-fact"><span class="year-fact-icon">${fact.icon}</span><div class="year-fact-text"><strong>${escapeHtml(fact.title)}</strong><span>${escapeHtml(fact.text)}</span></div></div>`).join('') || '<div class="home-empty"><span>Пока мало данных для приколов</span></div>'}</div>
-      </section>
-    </div>
-    <section class="home-card year-card">
-      <div class="card-head"><div class="card-copy"><h2>По месяцам</h2><span class="card-note">сколько слушал каждый месяц</span></div></div>
-      <div class="year-months">${monthsHtml}</div>
-    </section>
-    ${report.estimated ? '<p class="year-note">Минуты за дни до появления учёта времени посчитаны по длительности треков — цифра может немного отличаться от реальной.</p>' : ''}`;
+      ${report.estimated ? '<div class="year-story-footnote">Часть минут — оценка по длительности треков</div>' : ''}
+    </div>`,
+  });
+
+  if (report.topTrack) {
+    const item = report.topTrack;
+    slides.push({
+      theme: theme(2),
+      duration: 8500,
+      html: `<div class="year-story-inner center">
+        <span class="year-story-kicker">ТРЕК ГОДА</span>
+        ${storyTrackArt(item.track, 'year-story-art')}
+        <div class="year-story-big-title">${escapeHtml(item.track.title)}</div>
+        <div class="year-story-artist">${escapeHtml(item.track.artist)}</div>
+        <div class="year-story-badge">${item.plays} ${pluralBy(item.plays, 'раз', 'раза', 'раз')}${item.seconds > 0 ? ` · ${escapeHtml(formatListenTime(item.seconds))}` : ''}</div>
+        <button class="year-story-btn" data-story-action="track" data-story-value="${escapeHtml(item.track.id)}">▶ Слушать</button>
+      </div>`,
+    });
+  }
+
+  if (report.topTracks.length > 1) {
+    const rows = report.topTracks.slice(0, 5).map((item, index) => `
+      <button class="year-story-row" data-story-action="track" data-story-value="${escapeHtml(item.track.id)}">
+        <span class="year-story-rank">${index + 1}</span>
+        ${storyTrackArt(item.track)}
+        <span class="year-story-row-text"><strong>${escapeHtml(item.track.title)}</strong><span>${escapeHtml(item.track.artist)}</span></span>
+        <span class="year-story-row-count">${item.plays} ${pluralBy(item.plays, 'раз', 'раза', 'раз')}</span>
+      </button>`).join('');
+    slides.push({
+      theme: theme(3),
+      duration: 9500,
+      html: `<div class="year-story-inner">
+        <span class="year-story-kicker">ТОП ТРЕКОВ</span>
+        <div class="year-story-big-title">Чаще всего включал</div>
+        <div class="year-story-rows">${rows}</div>
+      </div>`,
+    });
+  }
+
+  if (report.topArtist) {
+    const maxPlays = Math.max(...report.topArtists.map((item) => item.plays), 1);
+    const rows = report.topArtists.slice(0, 5).map((item, index) => `
+      <button class="year-story-row artist" data-story-action="artist" data-story-value="${escapeHtml(item.name)}">
+        <span class="year-story-rank">${index + 1}</span>
+        <span class="year-story-artist-art">${artistCoverMarkup(item.name)}</span>
+        <span class="year-story-row-text"><strong>${escapeHtml(item.name)}</strong><span>${item.plays} ${pluralBy(item.plays, 'прослушивание', 'прослушивания', 'прослушиваний')}</span></span>
+        <span class="year-story-row-bar"><span style="width:${Math.max(6, Math.round(item.plays / maxPlays * 100))}%"></span></span>
+      </button>`).join('');
+    slides.push({
+      theme: theme(4),
+      duration: 8500,
+      html: `<div class="year-story-inner">
+        <span class="year-story-kicker">ИСПОЛНИТЕЛЬ ГОДА</span>
+        <div class="year-story-big-title">${escapeHtml(report.topArtist.name)}</div>
+        <div class="year-story-caption">${report.topArtist.plays} ${pluralBy(report.topArtist.plays, 'прослушивание', 'прослушивания', 'прослушиваний')} за год</div>
+        <div class="year-story-rows">${rows}</div>
+      </div>`,
+    });
+  }
+
+  if (report.topPlaylists[0]) {
+    const item = report.topPlaylists[0];
+    slides.push({
+      theme: theme(5),
+      duration: 7200,
+      html: `<div class="year-story-inner center">
+        <span class="year-story-kicker">ЛЮБИМАЯ ПОДБОРКА</span>
+        <span class="year-story-cover-wrap" data-open-playlist="${escapeHtml(item.name)}" data-playlist="${escapeHtml(item.name)}" data-story-action="playlist" data-story-value="${escapeHtml(item.name)}">
+          <span class="tile-art year-story-cover">${playlistCoverMarkup(item.name)}</span>
+        </span>
+        <div class="year-story-big-title">${escapeHtml(item.name)}</div>
+        <div class="year-story-badge">${item.plays} ${pluralBy(item.plays, 'прослушивание', 'прослушивания', 'прослушиваний')}</div>
+        <button class="year-story-btn ghost" data-story-action="playlist" data-story-value="${escapeHtml(item.name)}">Открыть подборку</button>
+      </div>`,
+    });
+  }
+
+  const facts = yearFacts(report);
+  if (facts.length) {
+    slides.push({
+      theme: theme(6),
+      duration: 9000,
+      html: `<div class="year-story-inner">
+        <span class="year-story-kicker">ПРИКОЛЫ ГОДА</span>
+        <div class="year-story-big-title">Самое заметное</div>
+        <div class="year-story-facts">${facts.slice(0, 5).map((fact) => `
+          <div class="year-story-fact">
+            <span class="year-story-fact-icon">${fact.icon}</span>
+            <span class="year-story-fact-text"><strong>${escapeHtml(fact.title)}</strong><span>${escapeHtml(fact.text)}</span></span>
+          </div>`).join('')}</div>
+      </div>`,
+    });
+  }
+
+  if (report.months.some((seconds) => seconds > 0)) {
+    const bestMonth = report.months.indexOf(Math.max(...report.months));
+    slides.push({
+      theme: theme(7),
+      duration: 8000,
+      html: `<div class="year-story-inner">
+        <span class="year-story-kicker">ПО МЕСЯЦАМ</span>
+        <div class="year-story-big-title">Как шёл год</div>
+        <div class="year-story-months">${yearMonthBarsMarkup(report)}</div>
+        <div class="year-story-caption">Больше всего музыки — в ${YEAR_MONTHS_IN[bestMonth]}</div>
+      </div>`,
+    });
+  }
+
+  slides.push({
+    theme: theme(8),
+    duration: 0,
+    html: `<div class="year-story-inner center">
+      <span class="year-story-kicker">ИТОГИ ${escapeHtml(year)} ГОДА</span>
+      <div class="year-story-headline">Это был твой год</div>
+      <div class="year-story-caption">${escapeHtml(formatListenTime(report.totalSeconds))} · ${report.plays} ${pluralBy(report.plays, 'прослушивание', 'прослушивания', 'прослушиваний')} · ${report.uniqueTracks} ${pluralTracks(report.uniqueTracks)}</div>
+      ${report.topTrack ? `<button class="year-story-btn" data-story-action="track" data-story-value="${escapeHtml(report.topTrack.track.id)}">▶ Слушать трек года</button>` : ''}
+      <button class="year-story-btn ghost" data-story-action="close">Закрыть</button>
+      <button class="year-story-replay" data-story-action="replay">↺ Смотреть ещё раз</button>
+      ${report.estimated ? '<div class="year-story-footnote">Минуты за часть дней — оценка по длительности треков</div>' : ''}
+    </div>`,
+  });
+
+  return slides;
+}
+
+function loadYearStory(year) {
+  const story = state.yearStory;
+  if (!story) return;
+  const report = buildYearReport(year);
+  story.year = year;
+  story.report = report;
+  story.slides = buildYearStorySlides(report);
+  story.index = Math.min(story.index || 0, story.slides.length - 1);
+  const yearButton = $('#year-story-year');
+  if (yearButton) {
+    yearButton.hidden = false;
+    yearButton.disabled = (story.years?.length || 0) <= 1;
+    yearButton.textContent = year;
+    yearButton.title = (story.years?.length || 0) > 1 ? 'Сменить год' : `Итоги ${year} года`;
+  }
+  queueCoverPrefetch(report.topTracks.map((item) => item.track));
+  if (report.topArtists.length) queueArtistCovers(report.topArtists.slice(0, 6).map((artist) => ({ name: artist.name })));
+  queuePlaylistCovers();
+}
+
+function openYearStory(year) {
+  if (!state.library) return;
+  const overlay = $('#year-story');
+  if (!overlay) return;
+  const years = availableYears();
+  const chosen = year && years.includes(year)
+    ? year
+    : (years.find(yearHasData) || String(new Date().getFullYear()));
+  if (!state.yearStory) {
+    state.yearStory = { index: 0, paused: false, timer: 0, duration: 0, startedAt: 0, remaining: 0 };
+  }
+  state.yearStory.years = years;
+  state.yearStory.index = 0;
+  state.yearView = chosen;
+  localStorage.setItem('yearView', chosen);
+  localStorage.setItem(`yearStorySeen:${chosen}`, '1');
+  overlay.hidden = false;
+  document.body.classList.add('year-story-open');
+  const progress = $('#year-story-progress');
+  if (progress) progress.innerHTML = '';
+  loadYearStory(chosen);
+  if (progress) {
+    progress.innerHTML = state.yearStory.slides.map(() => '<span class="year-story-seg"><span></span></span>').join('');
+  }
+  storyShowSlide(0);
+}
+
+function closeYearStory() {
+  const story = state.yearStory;
+  if (story) clearInterval(story.timer);
+  state.yearStory = null;
+  const overlay = $('#year-story');
+  if (overlay) overlay.hidden = true;
+  document.body.classList.remove('year-story-open');
+  if (isHome()) renderYearPromo();
+}
+
+function startYearStoryTimer() {
+  const story = state.yearStory;
+  if (!story) return;
+  clearInterval(story.timer);
+  const slide = story.slides[story.index];
+  story.duration = Math.max(0, Number(slide?.duration) || 0);
+  story.remaining = story.duration;
+  story.startedAt = Date.now();
+  if (story.duration > 0 && !story.paused) story.timer = setInterval(yearStoryTick, 80);
+}
+
+// Секундомер по стенным часам, а не по кадрам: слайды листаются вовремя,
+// даже если окно на секунду потеряло фокус или свернулось.
+function yearStoryTick() {
+  const story = state.yearStory;
+  if (!story || story.paused) return;
+  const elapsed = Date.now() - story.startedAt;
+  const ratio = story.duration ? Math.min(1, elapsed / story.duration) : 1;
+  const segment = $('#year-story-progress')?.children[story.index]?.querySelector('span');
+  if (segment) segment.style.width = `${ratio * 100}%`;
+  if (ratio >= 1) {
+    storyShowSlide(story.index + 1);
+  }
+}
+
+function storyShowSlide(index) {
+  const story = state.yearStory;
+  if (!story) return;
+  const overlay = $('#year-story');
+  if (!overlay || overlay.hidden) return;
+  if (index < 0) index = 0;
+  if (index >= story.slides.length) { closeYearStory(); return; }
+  story.index = index;
+  const slide = story.slides[index];
+  const card = $('#year-story-card');
+  if (card) card.className = `year-story-card ${slide.theme || 'theme-violet'}`;
+  const host = $('#year-story-slide');
+  if (host) {
+    host.innerHTML = slide.html;
+    host.classList.remove('enter');
+    void host.offsetWidth;
+    host.classList.add('enter');
+  }
+  const segments = [...($('#year-story-progress')?.children || [])].map((segment) => segment.querySelector('span'));
+  segments.forEach((bar, i) => { if (bar) bar.style.width = i < index ? '100%' : '0%'; });
+  const current = segments[index];
+  if (current) current.style.width = slide.duration > 0 ? '0%' : '100%';
+  const pause = $('#year-story-pause');
+  if (pause) {
+    pause.disabled = !(slide.duration > 0);
+    pause.textContent = story.paused ? '▶' : '❚❚';
+    pause.title = story.paused ? 'Продолжить' : 'Пауза';
+  }
+  startYearStoryTimer();
+}
+
+function storyNavigate(delta) {
+  const story = state.yearStory;
+  if (!story) return;
+  const index = story.index + delta;
+  if (index < 0) { storyShowSlide(0); return; }
+  if (index >= story.slides.length) { closeYearStory(); return; }
+  storyShowSlide(index);
+}
+
+function setYearStoryPaused(paused) {
+  const story = state.yearStory;
+  if (!story) return;
+  const slide = story.slides[story.index];
+  if (!(slide?.duration > 0) || paused === story.paused) return;
+  const pause = $('#year-story-pause');
+  if (paused) {
+    const elapsed = Date.now() - story.startedAt;
+    story.remaining = Math.max(0, story.duration - elapsed);
+    story.paused = true;
+    clearInterval(story.timer);
+  } else {
+    story.paused = false;
+    story.startedAt = Date.now() - (story.duration - story.remaining);
+    story.timer = setInterval(yearStoryTick, 80);
+  }
+  if (pause) {
+    pause.textContent = story.paused ? '▶' : '❚❚';
+    pause.title = story.paused ? 'Продолжить' : 'Пауза';
+  }
+}
+
+function cycleYearStory() {
+  const story = state.yearStory;
+  if (!story || (story.years?.length || 0) <= 1) return;
+  const at = story.years.indexOf(story.year);
+  const next = story.years[(at + 1) % story.years.length];
+  state.yearView = next;
+  localStorage.setItem('yearView', next);
+  localStorage.setItem(`yearStorySeen:${next}`, '1');
+  loadYearStory(next);
+  storyShowSlide(0);
+}
+
+function refreshYearStory() {
+  const story = state.yearStory;
+  if (!story) return;
+  const index = story.index;
+  loadYearStory(story.year);
+  storyShowSlide(Math.min(index, story.slides.length - 1));
+}
+
+function storyPlayTrack(id) {
+  const story = state.yearStory;
+  const list = story?.report?.topTracks?.map((item) => item.track) || [];
+  closeYearStory();
+  playTrackById(id, list.length ? list : uniqueTracks());
 }
 
 // Раздел «Музыканты»: полный список с фильтром. Сортировка по числу треков —
@@ -1329,9 +1607,8 @@ function renderTracks(options = {}) {
   const home = isHome();
   const artistsPage = state.view === 'artists' && !state.artist;
   const playlistsPage = state.view === 'playlists' && !state.playlist;
-  const yearPage = state.view === 'year';
   const settingsPage = state.view === 'settings';
-  const listVisible = !home && !artistsPage && !playlistsPage && !yearPage && !settingsPage;
+  const listVisible = !home && !artistsPage && !playlistsPage && !settingsPage;
   const toolbar = document.querySelector('.toolbar');
   const section = document.querySelector('.track-section');
   if (toolbar) toolbar.hidden = !listVisible;
@@ -1474,7 +1751,6 @@ function render(options = {}) {
   renderHome();
   renderArtistsPage();
   renderPlaylistsPage();
-  renderYearPage();
   renderSettings();
   renderTracks(options);
   renderQueue();
@@ -2381,29 +2657,64 @@ function bindPlaylistGrid(grid) {
 bindPlaylistGrid($('#playlist-grid'));
 bindPlaylistGrid($('#playlists-page-grid'));
 
-// «Итоги года»: выбор года и переходы по карточкам.
-$('#year-tabs')?.addEventListener('click', (event) => {
-  const button = event.target.closest('[data-year]');
-  if (!button) return;
-  state.yearView = button.dataset.year;
-  localStorage.setItem('yearView', state.yearView);
-  renderYearPage();
-  renderBreadcrumbs();
-  syncNavState();
+// Итоги года: карточка-приглашение на главной открывает слайдшоу-событие.
+$('#year-promo')?.addEventListener('click', () => {
+  const promo = $('#year-promo');
+  openYearStory(promo?.dataset.year || null);
 });
-$('#year-page')?.addEventListener('click', (event) => {
-  const trackButton = event.target.closest('[data-year-track]');
-  if (trackButton) {
-    const list = state.yearTop?.length ? state.yearTop : [findTrack(trackButton.dataset.yearTrack)].filter(Boolean);
-    playTrackById(trackButton.dataset.yearTrack, list);
-    return;
+$('#year-story-close')?.addEventListener('click', closeYearStory);
+$('#year-story-pause')?.addEventListener('click', () => setYearStoryPaused(!state.yearStory?.paused));
+$('#year-story-prev')?.addEventListener('click', () => storyNavigate(-1));
+$('#year-story-next')?.addEventListener('click', () => storyNavigate(1));
+$('#year-story-year')?.addEventListener('click', cycleYearStory);
+$('#year-story')?.addEventListener('click', (event) => {
+  // Клик по тёмному фону вокруг карточки закрывает сторис.
+  if (event.target.id === 'year-story') closeYearStory();
+});
+$('#year-story-card')?.addEventListener('click', (event) => {
+  if (!state.yearStory) return;
+  if (event.target.closest('button, a, [data-story-action]')) return;
+  const rect = event.currentTarget.getBoundingClientRect();
+  storyNavigate(event.clientX < rect.left + rect.width * 0.32 ? -1 : 1);
+});
+$('#year-story-slide')?.addEventListener('click', (event) => {
+  const action = event.target.closest('[data-story-action]');
+  if (!action) return;
+  event.stopPropagation();
+  const kind = action.dataset.storyAction;
+  const value = action.dataset.storyValue || '';
+  if (kind === 'close') closeYearStory();
+  else if (kind === 'replay') { loadYearStory(state.yearStory?.year); storyShowSlide(0); }
+  else if (kind === 'track') storyPlayTrack(value);
+  else if (kind === 'artist') { closeYearStory(); openArtist(value); }
+  else if (kind === 'playlist') { closeYearStory(); openPlaylist(value); }
+  else if (kind === 'play-all') {
+    closeYearStory();
+    playCollection(uniqueTracks().filter((track) => track.inMyMusic !== false));
   }
-  const playlistButton = event.target.closest('[data-year-playlist]');
-  if (playlistButton) { openPlaylist(playlistButton.dataset.yearPlaylist); return; }
-  const artistButton = event.target.closest('[data-year-artist]');
-  if (artistButton) { openArtist(artistButton.dataset.yearArtist); return; }
-  if (event.target.closest('[data-year-play]')) { playCollection(visibleTracks()); return; }
 });
+// Пока открыто слайдшоу, его клавиши важнее глобальных: пробел ставит
+// историю на паузу, а не переключает музыку.
+document.addEventListener('keydown', (event) => {
+  if (!state.yearStory) return;
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    event.stopPropagation();
+    closeYearStory();
+  } else if (event.key === 'ArrowRight') {
+    event.preventDefault();
+    event.stopPropagation();
+    storyNavigate(1);
+  } else if (event.key === 'ArrowLeft') {
+    event.preventDefault();
+    event.stopPropagation();
+    storyNavigate(-1);
+  } else if (event.code === 'Space') {
+    event.preventDefault();
+    event.stopPropagation();
+    setYearStoryPaused(!state.yearStory.paused);
+  }
+}, true);
 $('#artist-grid')?.addEventListener('click', (event) => {
   const tile = event.target.closest('[data-open-artist]');
   if (tile) openArtist(tile.dataset.openArtist);
