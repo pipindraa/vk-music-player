@@ -65,11 +65,16 @@ test('сторис: живое оформление, анимации и фон�
   assert.match(renderer, /favorite: playlistFavorites\.get\(name\) \|\| null/);
 
   // На каждом слайде свой звук, числа набегают, есть подписи «любимый трек».
-  assert.match(renderer, /sound: topTrack/);
-  assert.match(renderer, /sound: artistFav \|\| topTrack/);
-  assert.match(renderer, /sound: playlistFav \|\| fallbackSound/);
+  assert.match(renderer, /soundCandidates/);
+  assert.match(renderer, /startsByCount/);
+  assert.match(renderer, /soundForSlide\(index\)/);
+  assert.match(renderer, /new Set|soundCandidates\.some/);
   assert.match(renderer, /data-count=/);
   assert.match(renderer, /любимый трек у тебя/);
+  assert.match(renderer, /function yearFactIcon\(/);
+  assert.match(renderer, /function storyFactArtMarkup\(/);
+  assert.match(renderer, /year-story-fact-collage/);
+  assert.match(renderer, /topDay\.tracks/);
   assert.match(renderer, /function playStorySound\(/);
   assert.match(renderer, /function stopStorySound\(/);
   assert.match(renderer, /function toggleStorySound\(/);
@@ -90,4 +95,39 @@ test('сторис: живое оформление, анимации и фон�
   assert.match(css, /@keyframes promoPulse/);
   assert.match(css, /\.year-story-now\s*\{/);
   assert.match(css, /\.year-story-fav\s*\{/);
+});
+
+test('итоги года 0.9.29: иконки вместо эмодзи, календарь, вайб и плейлист топ-5', async () => {
+  const renderer = await fs.readFile(path.join(root, 'src', 'renderer.js'), 'utf8');
+  const css = await fs.readFile(path.join(root, 'src', 'styles.css'), 'utf8');
+
+  // В «приколах года» больше нет эмодзи-иконок: только SVG и коллаж обложек.
+  const factsBlock = renderer.slice(renderer.indexOf('function yearFacts('), renderer.indexOf('function yearMonthBarsMarkup('));
+  assert.doesNotMatch(factsBlock, /🔥|🎤|⏰|📅|⚡|📊/);
+  assert.match(renderer, /function yearFactIcon\(/);
+  assert.match(renderer, /function storyFactArtMarkup\(/);
+  assert.match(renderer, /year-story-fact-collage/);
+  assert.match(renderer, /topDay\.tracks/);
+  assert.match(css, /\.year-story-fact-collage/);
+  assert.match(css, /\.year-story-fact-icon svg/);
+
+  // Календарь активности по дням и «вайб года».
+  assert.match(renderer, /function yearCalendarMarkup\(/);
+  assert.match(renderer, /year-story-heat-day/);
+  assert.match(css, /\.year-story-heat\s*\{/);
+  assert.match(css, /@keyframes storyHeatIn/);
+  assert.match(renderer, /function yearVibe\(/);
+  assert.match(renderer, /ТВОЙ ВАЙБ ГОДА/);
+  assert.match(css, /\.year-story-vibe\s*\{/);
+
+  // Музыка идёт блоками: без повторов трека и без частой смены.
+  assert.match(renderer, /soundCandidates/);
+  assert.match(renderer, /startsByCount/);
+  assert.match(renderer, /soundForSlide\(index\)/);
+  assert.doesNotMatch(renderer, /sound: topTrack,/);
+  assert.doesNotMatch(renderer, /sound: fallbackSound,/);
+
+  // Плейлист из топ-5 треков года.
+  assert.match(renderer, /data-story-action="play-top"/);
+  assert.match(renderer, /slice\(0, 5\)\.map\(\(item\) => item\.track\)/);
 });
