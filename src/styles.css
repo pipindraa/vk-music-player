@@ -732,6 +732,28 @@ body.light .settings-path { background:rgba(24,39,66,.04); }
 .toast[hidden] { display:none; }
 .toast-close { background:transparent; color:var(--muted); font-size:16px; padding:0 2px; }
 
+/* ---- Плавающая плашка «Итоги года» ------------------------------------ */
+.year-toast { position:fixed; right:22px; bottom:22px; z-index:95; display:flex; align-items:stretch; width:min(364px, calc(100vw - 32px)); border-radius:18px; overflow:hidden; color:#fff; background:linear-gradient(135deg, #251b52 0%, #3d1d60 52%, #6a1d5a 100%); border:1px solid #ffffff36; box-shadow:0 18px 44px rgba(0,0,0,.48), inset 0 1px 0 #ffffff3d; animation:yearToastIn .58s cubic-bezier(.16,1.22,.3,1) backwards; }
+.year-toast[hidden] { display:none; }
+.year-toast::before { content:''; position:absolute; inset:0; background:linear-gradient(105deg, transparent 38%, #ffffff22 50%, transparent 62%); transform:translateX(-130%); animation:yearToastSweep 5.4s ease-in-out 1.2s infinite; pointer-events:none; }
+.year-toast-open { position:relative; z-index:1; flex:1; display:flex; align-items:center; gap:11px; min-width:0; padding:13px 30px 13px 12px; background:transparent; color:inherit; text-align:left; }
+.year-toast-icon { flex:none; display:grid; place-items:center; width:40px; height:40px; border-radius:13px; color:#fff; background:linear-gradient(145deg, #ff6b9d, #8b5cf6); border:1px solid #ffffff52; box-shadow:inset 0 1px 0 #ffffff66, 0 6px 14px rgba(0,0,0,.3); animation:yearToastIcon 2.2s ease-in-out infinite; }
+.year-toast-icon svg { width:23px; height:23px; display:block; }
+.year-toast-copy { display:grid; gap:1px; min-width:0; flex:1; }
+.year-toast-kicker { color:#d9c9ff; font-size:8.5px; font-weight:700; letter-spacing:.12em; }
+.year-toast-title { font-size:14px; font-weight:800; letter-spacing:-.01em; line-height:1.2; }
+.year-toast-sub { color:#e6dcff; font-size:10.5px; line-height:1.3; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.year-toast-go { flex:none; padding:6px 10px; border-radius:999px; background:#fff; color:#2a1a4d; font-size:10.5px; font-weight:800; white-space:nowrap; box-shadow:0 4px 12px rgba(0,0,0,.25); transition:transform .15s ease; }
+.year-toast-open:hover .year-toast-go { transform:translateY(-1px) scale(1.04); }
+.year-toast-close { position:absolute; top:6px; right:6px; z-index:2; display:grid; place-items:center; width:22px; height:22px; border-radius:50%; background:#ffffff1f; color:#fff; font-size:14px; line-height:1; padding:0; }
+.year-toast-close:hover { background:#ffffff3b; }
+body.mini .year-toast { top:40px; left:12px; right:12px; bottom:auto; width:auto; }
+body.mini .year-toast-open { padding:10px 28px 10px 10px; }
+body.mini .year-toast-go { display:none; }
+@keyframes yearToastIn { from { transform:translateY(26px) scale(.88) rotate(1.5deg); } 62% { transform:translateY(-3px) scale(1.02) rotate(-.4deg); } to { transform:none; } }
+@keyframes yearToastSweep { 0%, 14% { transform:translateX(-130%); } 40%, 100% { transform:translateX(130%); } }
+@keyframes yearToastIcon { 0%, 100% { transform:rotate(-4deg) scale(1); } 50% { transform:rotate(4deg) scale(1.07); } }
+
 /* ---- Перетаскивание подборок ------------------------------------------- */
 .playlist-tile[draggable="true"] { cursor:grab; -webkit-user-drag:element; }
 .playlist-tile.dragging { opacity:.4; cursor:grabbing; }
@@ -810,7 +832,7 @@ body.year-story-open { overflow:hidden; }
 .year-story-icon:hover { background:#ffffff33; transform:scale(1.06); }
 .year-story-icon:disabled { opacity:.35; cursor:default; }
 
-.year-story-slide { position:absolute; inset:0; z-index:1; display:flex; overflow-y:auto; overflow-x:hidden; scrollbar-width:none; padding:62px 22px 54px; }
+.year-story-slide { position:absolute; inset:0; z-index:1; display:flex; overflow-y:auto; overflow-x:hidden; scrollbar-width:none; padding:62px 22px 54px; container-type:inline-size; }
 .year-story-slide::-webkit-scrollbar { display:none; }
 .year-story-slide.enter { animation:story-in .36s cubic-bezier(.2,.8,.2,1); }
 .year-story-slide.enter.from-next { animation-name:story-in-next; }
@@ -832,17 +854,19 @@ body.year-story-open { overflow:hidden; }
 @keyframes storyRise { from { transform:translateY(18px) scale(.97); } to { transform:none; } }
 
 .year-story-kicker { color:#ffffffc4; font-size:10px; font-weight:700; letter-spacing:.16em; }
-.year-story-giant-year { font-size:clamp(72px, 24vw, 108px); font-weight:800; line-height:.9; letter-spacing:-.06em; background:linear-gradient(115deg, #fff 12%, var(--a) 48%, var(--b) 88%); background-size:220% 100%; -webkit-background-clip:text; background-clip:text; color:transparent; filter:drop-shadow(0 12px 34px rgba(0,0,0,.4)) drop-shadow(0 0 26px color-mix(in srgb, var(--a) 45%, transparent)); animation:storyGradient 5.5s ease-in-out infinite alternate; }
+.year-story-giant-year { font-size:clamp(46px, 25cqw, 104px); font-weight:800; line-height:1.02; letter-spacing:-.04em; padding:0 .04em .06em; background:linear-gradient(115deg, #fff 12%, var(--a) 48%, var(--b) 88%); background-size:220% 100%; -webkit-background-clip:text; background-clip:text; color:transparent; filter:drop-shadow(0 12px 34px rgba(0,0,0,.4)) drop-shadow(0 0 26px color-mix(in srgb, var(--a) 45%, transparent)); animation:storyYearIn .72s cubic-bezier(.16,1.2,.3,1) backwards, storyGradient 5.5s ease-in-out infinite alternate; }
+@keyframes storyYearIn { 0% { transform:scale(.72) rotate(-3deg); } 65% { transform:scale(1.04) rotate(.6deg); } 100% { transform:none; } }
 @keyframes storyGradient { from { background-position:0% 50%; } to { background-position:100% 50%; } }
-.year-story-headline { font-size:clamp(30px, 9vw, 40px); font-weight:800; line-height:1.05; letter-spacing:-.03em; }
-.year-story-big-title { font-size:clamp(22px, 6.6vw, 29px); font-weight:800; line-height:1.12; letter-spacing:-.02em; overflow-wrap:anywhere; }
+.year-story-headline { font-size:clamp(24px, 9.5cqw, 40px); font-weight:800; line-height:1.05; letter-spacing:-.03em; }
+.year-story-big-title { font-size:clamp(19px, 6.8cqw, 29px); font-weight:800; line-height:1.12; letter-spacing:-.02em; overflow-wrap:anywhere; }
 .year-story-caption { color:#ffffffd0; font-size:13px; line-height:1.45; overflow-wrap:anywhere; }
 .year-story-artist { color:#ffffffd6; font-size:15px; font-weight:600; overflow-wrap:anywhere; }
 .year-story-swipe { margin-top:10px; color:#ffffffa6; font-size:11px; animation:storySwipe 1.6s ease-in-out infinite alternate; }
 @keyframes storySwipe { from { transform:translateX(-4px); } to { transform:translateX(4px); } }
-.year-story-footnote { margin-top:4px; color:#ffffffa6; font-size:10px; line-height:1.4; }
 .year-story-badge { display:inline-flex; align-items:center; gap:6px; align-self:center; padding:6px 12px; border-radius:999px; background:#ffffff24; font-size:12px; font-weight:600; backdrop-filter:blur(6px); }
-.year-story-btn { display:inline-flex; align-items:center; justify-content:center; gap:7px; padding:11px 20px; border-radius:999px; background:#fff; color:#161b2b; font-size:13px; font-weight:700; box-shadow:0 10px 26px rgba(0,0,0,.3), 0 0 26px color-mix(in srgb, var(--a) 35%, transparent); transition:transform .15s ease, box-shadow .15s ease; }
+.year-story-btn { position:relative; overflow:hidden; display:inline-flex; align-items:center; justify-content:center; gap:7px; padding:11px 20px; border-radius:999px; background:#fff; color:#161b2b; font-size:13px; font-weight:700; box-shadow:0 10px 26px rgba(0,0,0,.3), 0 0 26px color-mix(in srgb, var(--a) 35%, transparent); transition:transform .15s ease, box-shadow .15s ease; }
+.year-story-btn::after { content:''; position:absolute; inset:0; background:linear-gradient(105deg, transparent 36%, #ffffffb0 50%, transparent 64%); transform:translateX(-140%); animation:storyBtnSheen 4.6s ease-in-out 1s infinite; pointer-events:none; }
+@keyframes storyBtnSheen { 0%, 38% { transform:translateX(-140%); } 62%, 100% { transform:translateX(140%); } }
 .year-story-btn:hover { transform:translateY(-1px) scale(1.02); }
 .year-story-btn.ghost { background:#ffffff24; color:#fff; box-shadow:none; backdrop-filter:blur(6px); }
 .year-story-replay { padding:6px 10px; background:transparent; color:#ffffffb8; font-size:12px; }
@@ -854,6 +878,13 @@ body.year-story-open { overflow:hidden; }
 @keyframes storyFloat { 0%, 100% { transform:translateY(0) rotate(-.6deg); } 50% { transform:translateY(-8px) rotate(.8deg); } }
 .year-story-art { width:150px; height:150px; border-radius:22px; font-size:48px; box-shadow:0 18px 46px rgba(0,0,0,.45), 0 0 48px color-mix(in srgb, var(--a) 50%, transparent); display:grid; place-items:center; overflow:hidden; }
 .year-story-art img { width:100%; height:100%; object-fit:cover; display:block; }
+.year-story-artwrap, .year-story-cover-wrap { position:relative; }
+.year-story-artwrap::after, .year-story-cover-wrap::after { content:''; position:absolute; inset:-9px; border-radius:28px; border:2px solid color-mix(in srgb, var(--a) 72%, #fff); pointer-events:none; animation:storyRing 2.7s cubic-bezier(.2,.7,.3,1) 1s infinite; }
+@keyframes storyRing { 0% { transform:scale(.92); opacity:0; } 30% { opacity:.85; } 100% { transform:scale(1.16); opacity:0; } }
+.year-story-badge { animation:storyBadgeIn .5s cubic-bezier(.2,1.35,.3,1) .24s backwards; }
+@keyframes storyBadgeIn { from { transform:scale(.5); } 65% { transform:scale(1.08); } to { transform:none; } }
+.year-story-num { animation-name:storyNumIn; }
+@keyframes storyNumIn { from { transform:translateY(18px) scale(.86) rotate(-1.6deg); } 65% { transform:translateY(-2px) scale(1.03) rotate(.4deg); } to { transform:none; } }
 .year-story-cover-wrap { display:block; width:150px; height:150px; flex:none; cursor:pointer; }
 .year-story-cover { display:grid; place-items:center; width:100%; height:100%; border-radius:22px; overflow:hidden; box-shadow:0 18px 46px rgba(0,0,0,.45), 0 0 48px color-mix(in srgb, var(--a) 50%, transparent); background:linear-gradient(140deg,#324976,#39405f); font-size:56px; color:#dfe7ff; }
 .year-story-cover .playlist-cover { display:grid; place-items:center; width:100%; height:100%; border-radius:0; font-size:56px; color:#dfe7ff; background:linear-gradient(140deg,#324976,#39405f); }
@@ -916,22 +947,50 @@ body.year-story-open { overflow:hidden; }
 .year-story-eq i:nth-child(4) { height:100%; animation-delay:-.1s; animation-duration:.85s; }
 @keyframes storyEq { from { transform:scaleY(.28); } to { transform:scaleY(1); } }
 
-.year-story-facts { display:grid; gap:6px; }
-.year-story-fact { display:flex; align-items:center; gap:10px; padding:8px 10px; border-radius:12px; background:#ffffff14; min-width:0; animation:storyRise .45s cubic-bezier(.2,.8,.2,1) backwards; }
-.year-story-fact:nth-child(1) { animation-delay:.1s; }
-.year-story-fact:nth-child(2) { animation-delay:.18s; }
-.year-story-fact:nth-child(3) { animation-delay:.26s; }
-.year-story-fact:nth-child(4) { animation-delay:.34s; }
-.year-story-fact:nth-child(5) { animation-delay:.42s; }
-.year-story-fact-icon { flex:none; display:grid; place-items:center; width:40px; height:40px; border-radius:12px; background:color-mix(in srgb, var(--a) 26%, #ffffff1c); color:#fff; }
-.year-story-fact-icon svg { width:21px; height:21px; }
-.year-story-fact-collage { flex:none; display:grid; grid-template-columns:1fr 1fr; grid-auto-rows:1fr; gap:2px; width:40px; height:40px; }
-.year-story-fact-collage:has(> span:only-child) { grid-template-columns:1fr; }
-.year-story-fact-collage > span { display:block; border-radius:6px; overflow:hidden; background:#242334; box-shadow:0 2px 6px #0005; }
+/* «Приколы года»: цветные плитки-бенто с крупными глифами и коллажем обложек. */
+.kind-day { --tile-a:#ff9f43; --tile-b:#ff5e7e; --tile-accent:#7a2133; }
+.kind-artist { --tile-a:#7c5cff; --tile-b:#b44bff; --tile-accent:#34177a; }
+.kind-time { --tile-a:#2bb7ff; --tile-b:#3a6bff; --tile-accent:#12327a; }
+.kind-weekday { --tile-a:#20c997; --tile-b:#0ea5a5; --tile-accent:#0b4f52; }
+.kind-streak { --tile-a:#ffb020; --tile-b:#ff6a00; --tile-accent:#fff0b8; }
+.kind-avg { --tile-a:#a855f7; --tile-b:#ec4899; --tile-accent:#fff3b0; }
+.kind-moon { --tile-a:#3846c9; --tile-b:#6a3fd0; --tile-accent:#ffe7a0; }
+.kind-sun { --tile-a:#ff9f1c; --tile-b:#ff4d6d; --tile-accent:#5a1d2b; }
+.kind-heart { --tile-a:#ff4f8b; --tile-b:#c026d3; --tile-accent:#ffe0ec; }
+
+.year-story-facts { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:8px; align-content:start; }
+.year-story-fact { position:relative; display:flex; flex-direction:column; align-items:flex-start; gap:8px; padding:11px 12px 12px; border-radius:16px; min-width:0; overflow:hidden; color:#fff; background:linear-gradient(145deg, var(--tile-a, #6d5cff), var(--tile-b, #b44bff)); border:1px solid #ffffff30; box-shadow:0 10px 22px rgba(0,0,0,.3), inset 0 1px 0 #ffffff40; animation:storyTileIn .62s cubic-bezier(.18,1.3,.32,1) backwards; }
+.year-story-fact::before { content:''; position:absolute; right:-26px; top:-30px; width:96px; height:96px; border-radius:50%; background:#ffffff26; pointer-events:none; }
+.year-story-fact::after { content:''; position:absolute; inset:-40% -60%; background:linear-gradient(105deg, transparent 42%, #ffffff38 50%, transparent 58%); transform:translateX(-120%); animation:storyTileSheen 5.2s ease-in-out 1.2s infinite; pointer-events:none; }
+.year-story-fact:nth-child(even) { animation-name:storyTileInAlt; }
+.year-story-fact.hero { grid-column:1 / -1; flex-direction:row; align-items:center; gap:12px; background:linear-gradient(120deg, var(--tile-a, #ff9f43), var(--tile-b, #ff5e7e)); }
+.year-story-fact.hero .year-story-fact-text { flex:1; }
+.year-story-fact.hero .year-story-fact-value { font-size:26px; }
+.year-story-fact-text { position:relative; z-index:1; display:grid; gap:2px; min-width:0; text-align:left; }
+.year-story-fact-text strong { color:#ffffffe0; font-size:9px; font-weight:700; letter-spacing:.07em; text-transform:uppercase; }
+.year-story-fact-value { font-size:17px; font-weight:800; line-height:1.08; letter-spacing:-.02em; overflow-wrap:anywhere; }
+.year-story-fact-sub { color:#ffffffe0; font-size:10.5px; line-height:1.3; overflow-wrap:anywhere; }
+
+.year-story-tile-icon { position:relative; z-index:1; flex:none; display:grid; place-items:center; width:42px; height:42px; border-radius:13px; background:linear-gradient(150deg, #ffffff4a, #ffffff1c); border:1px solid #ffffff5c; box-shadow:inset 0 1px 0 #ffffff70, 0 6px 14px rgba(0,0,0,.24); color:#fff; transform-origin:50% 70%; animation:storyIconWiggle 3.2s ease-in-out 1.1s infinite; }
+.year-story-tile-icon svg { display:block; width:28px; height:28px; }
+
+.year-story-fact-collage { position:relative; z-index:1; flex:none; display:grid; grid-template-columns:1fr 1fr; grid-auto-rows:1fr; gap:3px; width:84px; height:84px; }
+.year-story-fact-collage:has(> span:only-child) { grid-template-columns:1fr; width:48px; height:48px; }
+.year-story-fact-collage > span { display:block; border-radius:9px; overflow:hidden; background:#242334; border:1px solid #ffffff8c; box-shadow:0 5px 12px rgba(0,0,0,.38); animation:storyCoverPop .6s cubic-bezier(.2,1.35,.3,1) backwards; }
+.year-story-fact-collage > span:nth-child(1) { --rot:-5deg; animation-delay:.42s; }
+.year-story-fact-collage > span:nth-child(2) { --rot:4deg; animation-delay:.5s; }
+.year-story-fact-collage > span:nth-child(3) { --rot:3deg; animation-delay:.58s; }
+.year-story-fact-collage > span:nth-child(4) { --rot:-4deg; animation-delay:.66s; }
+.year-story-fact-collage > span { transform:rotate(var(--rot, 0deg)); }
 .year-story-fact-art { display:block; width:100%; height:100%; object-fit:cover; border-radius:0; }
-.year-story-fact-text { display:grid; gap:1px; min-width:0; }
-.year-story-fact-text strong { color:#ffffffb0; font-size:9.5px; font-weight:600; letter-spacing:.05em; text-transform:uppercase; }
-.year-story-fact-text span { font-size:12px; line-height:1.32; overflow-wrap:anywhere; }
+.year-story-fact-art.art-placeholder { display:grid; place-items:center; font-size:18px; font-weight:800; color:#fff; background:linear-gradient(140deg, color-mix(in srgb, var(--tile-a) 70%, #2a2030), color-mix(in srgb, var(--tile-b) 60%, #1c1424)); }
+.year-story-fact-art img { display:block; width:100%; height:100%; object-fit:cover; }
+
+@keyframes storyTileIn { from { transform:translateY(22px) scale(.86) rotate(-2.5deg); } 60% { transform:translateY(-3px) scale(1.03) rotate(.6deg); } to { transform:none; } }
+@keyframes storyTileInAlt { from { transform:translateY(22px) scale(.86) rotate(2.5deg); } 60% { transform:translateY(-3px) scale(1.03) rotate(-.6deg); } to { transform:none; } }
+@keyframes storyIconWiggle { 0%, 60%, 100% { transform:rotate(0) scale(1); } 68% { transform:rotate(-7deg) scale(1.07); } 77% { transform:rotate(6deg) scale(.97); } 86% { transform:rotate(-3deg) scale(1.03); } }
+@keyframes storyTileSheen { 0%, 12% { transform:translateX(-120%); } 38%, 100% { transform:translateX(120%); } }
+@keyframes storyCoverPop { from { transform:scale(.2) rotate(calc(var(--rot, 0deg) - 18deg)); } to { transform:rotate(var(--rot, 0deg)); } }
 
 .year-story-months { display:grid; grid-template-columns:repeat(12, minmax(0, 1fr)); gap:5px; align-items:end; padding:4px 0; }
 .year-story-month { display:grid; gap:5px; justify-items:center; min-width:0; }
@@ -951,11 +1010,14 @@ body.year-story-open { overflow:hidden; }
 @keyframes storyHeatIn { from { transform:scale(.35); } to { transform:scale(1); } }
 
 /* «Твой вайб года» на финальном слайде. */
-.year-story-vibe { display:flex; align-items:center; gap:10px; align-self:center; max-width:100%; padding:9px 14px 9px 10px; border-radius:16px; background:color-mix(in srgb, var(--a) 20%, #ffffff14); border:1px solid color-mix(in srgb, var(--a) 40%, transparent); text-align:left; }
-.year-story-vibe > span:last-child { display:grid; gap:1px; min-width:0; }
-.year-story-vibe > span:last-child > span:first-child { color:#ffffffb8; font-size:8.5px; font-weight:700; letter-spacing:.1em; }
-.year-story-vibe strong { font-size:15px; font-weight:800; line-height:1.15; }
-.year-story-vibe > span:last-child > span:last-child { color:#ffffffc8; font-size:10.5px; line-height:1.3; }
+.year-story-vibe { position:relative; display:flex; align-items:center; gap:10px; align-self:center; max-width:100%; padding:10px 16px 10px 11px; border-radius:18px; overflow:hidden; background:linear-gradient(135deg, var(--tile-a, #6d5cff), var(--tile-b, #b44bff)); border:1px solid #ffffff3d; box-shadow:0 12px 26px rgba(0,0,0,.32), inset 0 1px 0 #ffffff45; text-align:left; }
+.year-story-vibe::after { content:''; position:absolute; inset:-40% -60%; background:linear-gradient(105deg, transparent 42%, #ffffff33 50%, transparent 58%); transform:translateX(-120%); animation:storyTileSheen 5.6s ease-in-out 1.4s infinite; pointer-events:none; }
+.year-story-vibe .year-story-tile-icon { width:40px; height:40px; border-radius:12px; animation-delay:1s; }
+.year-story-vibe .year-story-tile-icon svg { width:26px; height:26px; }
+.year-story-vibe > span:last-child { position:relative; z-index:1; display:grid; gap:1px; min-width:0; }
+.year-story-vibe > span:last-child > span:first-child { color:#ffffffe0; font-size:8.5px; font-weight:700; letter-spacing:.1em; }
+.year-story-vibe strong { font-size:16px; font-weight:800; line-height:1.15; }
+.year-story-vibe > span:last-child > span:last-child { color:#ffffffe0; font-size:10.5px; line-height:1.3; }
 
 .year-story-now { position:absolute; left:0; right:0; bottom:24px; z-index:3; display:flex; align-items:center; gap:8px; width:fit-content; max-width:calc(100% - 32px); margin:0 auto; padding:6px 12px 6px 10px; border-radius:999px; background:rgba(8,10,18,.62); border:1px solid #ffffff26; backdrop-filter:blur(10px); color:#fff; font-size:11px; pointer-events:none; }
 .year-story-now[hidden] { display:none; }
@@ -980,4 +1042,12 @@ body.year-story-open { overflow:hidden; }
 .year-story-card.paused .year-story-swipe,
 .year-story-card.paused .year-story-giant-year,
 .year-story-card.paused .year-story-row-bar span,
-.year-story-card.paused .year-story-month-bar span { animation-play-state:paused; }
+.year-story-card.paused .year-story-month-bar span,
+.year-story-card.paused .year-story-tile-icon,
+.year-story-card.paused .year-story-fact-collage > span,
+.year-story-card.paused .year-story-btn::after,
+.year-story-card.paused .year-story-vibe::after,
+.year-story-card.paused .year-story-artwrap::after,
+.year-story-card.paused .year-story-cover-wrap::after,
+.year-story-card.paused .year-story-badge,
+.year-story-card.paused .year-story-heat-day.has { animation-play-state:paused; }

@@ -498,6 +498,27 @@
 
   <div class="toast" id="toast" hidden><span id="toast-text"></span><button class="toast-close" id="toast-close" title="Закрыть">×</button></div>
 
+  <!-- Всплывающая плашка про итоги года: видна на любой вкладке, пока её не закроют или не откроют. -->
+  <div class="year-toast" id="year-toast" hidden role="status">
+    <button class="year-toast-open" id="year-toast-open">
+      <span class="year-toast-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="11" cy="13" r="7.5"/>
+          <circle cx="11" cy="13" r="2.2" fill="currentColor" stroke="none"/>
+          <path d="M11 5.5a7.5 7.5 0 0 1 7.5 7.5"/>
+          <path d="M19.5 2.5l.6 1.7 1.7.6-1.7.6-.6 1.7-.6-1.7-1.7-.6 1.7-.6.6-1.7Z" fill="currentColor" stroke="none"/>
+        </svg>
+      </span>
+      <span class="year-toast-copy">
+        <span class="year-toast-kicker">ИТОГИ ГОДА ГОТОВЫ</span>
+        <strong class="year-toast-title">Твой год в музыке</strong>
+        <span class="year-toast-sub" id="year-toast-sub"></span>
+      </span>
+      <span class="year-toast-go">Смотреть</span>
+    </button>
+    <button class="year-toast-close" id="year-toast-close" title="Скрыть" aria-label="Скрыть">×</button>
+  </div>
+
   <script src="error-trap.js"></script>
   <script src="renderer.js"></script>
 </body>

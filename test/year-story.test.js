@@ -64,13 +64,13 @@ test('сторис: живое оформление, анимации и фон�
   assert.match(renderer, /playlistFavorites/);
   assert.match(renderer, /favorite: playlistFavorites\.get\(name\) \|\| null/);
 
-  // На каждом слайде свой звук, числа набегают, есть подписи «любимый трек».
-  assert.match(renderer, /soundCandidates/);
-  assert.match(renderer, /startsByCount/);
+  // Саундтрек идёт непрерывными блоками без повторов, числа набегают.
+  assert.match(renderer, /blockDefs/);
+  assert.match(renderer, /usedSoundKeys/);
   assert.match(renderer, /soundForSlide\(index\)/);
-  assert.match(renderer, /new Set|soundCandidates\.some/);
   assert.match(renderer, /data-count=/);
   assert.match(renderer, /любимый трек у тебя/);
+  assert.match(renderer, /function yearFactGlyph\(/);
   assert.match(renderer, /function yearFactIcon\(/);
   assert.match(renderer, /function storyFactArtMarkup\(/);
   assert.match(renderer, /year-story-fact-collage/);
@@ -97,37 +97,73 @@ test('сторис: живое оформление, анимации и фон�
   assert.match(css, /\.year-story-fav\s*\{/);
 });
 
-test('итоги года 0.9.29: иконки вместо эмодзи, календарь, вайб и плейлист топ-5', async () => {
+test('итоги года 0.9.30: интрига в саундтреке, плитки-бенто, плашка и без сносок', async () => {
+  const html = await fs.readFile(path.join(root, 'src', 'index.html'), 'utf8');
   const renderer = await fs.readFile(path.join(root, 'src', 'renderer.js'), 'utf8');
   const css = await fs.readFile(path.join(root, 'src', 'styles.css'), 'utf8');
 
-  // В «приколах года» больше нет эмодзи-иконок: только SVG и коллаж обложек.
-  const factsBlock = renderer.slice(renderer.indexOf('function yearFacts('), renderer.indexOf('function yearMonthBarsMarkup('));
-  assert.doesNotMatch(factsBlock, /🔥|🎤|⏰|📅|⚡|📊/);
-  assert.match(renderer, /function yearFactIcon\(/);
-  assert.match(renderer, /function storyFactArtMarkup\(/);
-  assert.match(renderer, /year-story-fact-collage/);
-  assert.match(renderer, /topDay\.tracks/);
-  assert.match(css, /\.year-story-fact-collage/);
-  assert.match(css, /\.year-story-fact-icon svg/);
-
-  // Календарь активности по дням и «вайб года».
-  assert.match(renderer, /function yearCalendarMarkup\(/);
-  assert.match(renderer, /year-story-heat-day/);
-  assert.match(css, /\.year-story-heat\s*\{/);
-  assert.match(css, /@keyframes storyHeatIn/);
-  assert.match(renderer, /function yearVibe\(/);
-  assert.match(renderer, /ТВОЙ ВАЙБ ГОДА/);
-  assert.match(css, /\.year-story-vibe\s*\{/);
-
-  // Музыка идёт блоками: без повторов трека и без частой смены.
-  assert.match(renderer, /soundCandidates/);
-  assert.match(renderer, /startsByCount/);
-  assert.match(renderer, /soundForSlide\(index\)/);
+  // Трек года не звучит до слайда «Трек года»: первый блок — другой трек из топа.
+  const blockLine = renderer.slice(renderer.indexOf('const blockDefs = ['), renderer.indexOf('const soundtrack = [];'));
+  assert.match(blockLine, /\{ track: nextTrack \|\| artistFav \|\| playlistFav \|\| topTrack, start: 0, end: 2 \}/);
+  assert.match(blockLine, /\{ track: topTrack \|\| nextTrack, start: 2, end: 5 \}/);
+  assert.match(renderer, /nextTrack/);
   assert.doesNotMatch(renderer, /sound: topTrack,/);
   assert.doesNotMatch(renderer, /sound: fallbackSound,/);
 
-  // Плейлист из топ-5 треков года.
-  assert.match(renderer, /data-story-action="play-top"/);
-  assert.match(renderer, /slice\(0, 5\)\.map\(\(item\) => item\.track\)/);
+  // Мьют ставит трек на паузу и не сбрасывает позицию.
+  const toggleBlock = renderer.slice(renderer.indexOf('function toggleStorySound('), renderer.indexOf('function clearStoryCounters('));
+  assert.match(toggleBlock, /storyPlayer\.audio\.pause\(\)/);
+  assert.doesNotMatch(toggleBlock, /stopStorySound\(\{ hard: true \}\)/);
+  assert.match(toggleBlock, /storyPlayer\.key === key/);
+  const playBlock = renderer.slice(renderer.indexOf('function playStorySound('), renderer.indexOf('function toggleStorySound('));
+  assert.match(playBlock, /if \(!storySoundOn\(\)\) \{\s*\n\s*if \(storyPlayer\.audio\) storyPlayer\.audio\.pause\(\);/);
+
+  // Плитки-бенто с цветными глифами и коллажем.
+  assert.match(renderer, /function yearFactGlyph\(/);
+  assert.match(renderer, /viewBox="0 0 48 48"/);
+  assert.match(renderer, /year-story-tile-icon/);
+  assert.match(renderer, /year-story-fact kind-\$\{fact\.type \|\| 'day'\}/);
+  assert.match(renderer, /hero/);
+  assert.doesNotMatch(renderer, /🔥|🎤|⏰|📅|⚡|📊/);
+  assert.match(css, /\.year-story-tile-icon\s*\{/);
+  assert.match(css, /@keyframes storyTileIn/);
+  assert.match(css, /@keyframes storyTileInAlt/);
+  assert.match(css, /@keyframes storyIconWiggle/);
+  assert.match(css, /@keyframes storyTileSheen/);
+  assert.match(css, /@keyframes storyCoverPop/);
+  assert.match(css, /\.kind-day\s*\{/);
+  assert.match(css, /\.kind-heart\s*\{/);
+  assert.match(css, /grid-template-columns:repeat\(2, minmax\(0, 1fr\)\)/);
+
+  // «2026» не обрезается: размер от ширины слайда через container query.
+  assert.match(css, /container-type:inline-size/);
+  assert.match(css, /\.year-story-giant-year\s*\{[^}]*cqw/);
+  assert.match(css, /@keyframes storyYearIn/);
+
+  // Плавающая плашка на любой вкладке: показывается, пока не закроют или не откроют.
+  assert.match(html, /id="year-toast"/);
+  assert.match(html, /id="year-toast-open"/);
+  assert.match(html, /id="year-toast-close"/);
+  assert.match(renderer, /function renderYearToast\(/);
+  assert.match(renderer, /function dismissYearToast\(/);
+  assert.match(renderer, /yearStoryDismissed:\$\{year\}/);
+  assert.match(renderer, /syncNavState\(\);\s*\n\s*renderYearToast\(\);/);
+  const openStory = renderer.slice(renderer.indexOf('function openYearStory('), renderer.indexOf('function closeYearStory('));
+  assert.match(openStory, /renderYearToast\(\)/);
+  assert.match(css, /\.year-toast\s*\{/);
+  assert.match(css, /\.year-toast\[hidden\]/);
+  assert.match(css, /body\.mini \.year-toast/);
+  assert.match(css, /@keyframes yearToastIn/);
+
+  // Подписи «оценка по длительности треков» больше нигде нет.
+  assert.doesNotMatch(renderer, /оценка по длительности|year-story-footnote/);
+  assert.doesNotMatch(css, /\.year-story-footnote/);
+  assert.match(renderer, /estimated,/);
+
+  // Больше анимаций появления.
+  assert.match(css, /@keyframes storyRing/);
+  assert.match(css, /@keyframes storyBtnSheen/);
+  assert.match(css, /@keyframes storyBadgeIn/);
+  assert.match(css, /@keyframes storyNumIn/);
+  assert.match(css, /\.year-story-card\.paused \.year-story-tile-icon/);
 });
