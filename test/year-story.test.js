@@ -64,10 +64,10 @@ test('сторис: живое оформление, анимации и фон�
   assert.match(renderer, /playlistFavorites/);
   assert.match(renderer, /favorite: playlistFavorites\.get\(name\) \|\| null/);
 
-  // Саундтрек идёт непрерывными блоками без повторов, числа набегают.
-  assert.match(renderer, /blockDefs/);
+  // Саундтрек идёт непрерывными блоками по типу слайда, числа набегают.
+  assert.match(renderer, /blockForKind/);
   assert.match(renderer, /usedSoundKeys/);
-  assert.match(renderer, /soundForSlide\(index\)/);
+  assert.match(renderer, /storyIntroSound\(\)/);
   assert.match(renderer, /data-count=/);
   assert.match(renderer, /любимый трек у тебя/);
   assert.match(renderer, /function yearFactGlyph\(/);
@@ -102,11 +102,13 @@ test('итоги года 0.9.30: интрига в саундтреке, пли
   const renderer = await fs.readFile(path.join(root, 'src', 'renderer.js'), 'utf8');
   const css = await fs.readFile(path.join(root, 'src', 'styles.css'), 'utf8');
 
-  // Трек года не звучит до слайда «Трек года»: первый блок — другой трек из топа.
-  const blockLine = renderer.slice(renderer.indexOf('const blockDefs = ['), renderer.indexOf('const soundtrack = [];'));
-  assert.match(blockLine, /\{ track: nextTrack \|\| artistFav \|\| playlistFav \|\| topTrack, start: 0, end: 2 \}/);
-  assert.match(blockLine, /\{ track: topTrack \|\| nextTrack, start: 2, end: 5 \}/);
-  assert.match(renderer, /nextTrack/);
+  // На интро — нейтральная мелодия, а не трек года; дальше блоки по слайдам.
+  const blockDefs = renderer.slice(renderer.indexOf('const blockForKind = {'), renderer.indexOf('const usedSoundKeys = new Set()'));
+  assert.match(blockDefs, /intro: introTrack/);
+  assert.match(blockDefs, /numbers: introTrack/);
+  assert.match(blockDefs, /track: topTrack \|\| artistFav \|\| playlistFav \|\| introTrack/);
+  assert.match(blockDefs, /artist: artistFav \|\| topTrack/);
+  assert.match(blockDefs, /playlist: playlistFav \|\| artistFav/);
   assert.doesNotMatch(renderer, /sound: topTrack,/);
   assert.doesNotMatch(renderer, /sound: fallbackSound,/);
 
@@ -161,9 +163,54 @@ test('итоги года 0.9.30: интрига в саундтреке, пли
   assert.match(renderer, /estimated,/);
 
   // Больше анимаций появления.
-  assert.match(css, /@keyframes storyRing/);
   assert.match(css, /@keyframes storyBtnSheen/);
   assert.match(css, /@keyframes storyBadgeIn/);
   assert.match(css, /@keyframes storyNumIn/);
   assert.match(css, /\.year-story-card\.paused \.year-story-tile-icon/);
+});
+
+test('итоги года 0.9.31: нейтральное интро, блоки по слайдам, центр и анимации без кружков', async () => {
+  const renderer = await fs.readFile(path.join(root, 'src', 'renderer.js'), 'utf8');
+  const css = await fs.readFile(path.join(root, 'src', 'styles.css'), 'utf8');
+  const intro = await fs.stat(path.join(root, 'src', 'assets', 'story-intro.mp3'));
+
+  // Нейтральная мелодия лежит в приложении и звучит только на интро.
+  assert.ok(intro.size > 100 * 1024, 'интро-мелодия должна быть в assets');
+  assert.match(renderer, /function storyIntroSound\(\)/);
+  assert.match(renderer, /assets\/story-intro\.mp3/);
+  assert.match(renderer, /key: 'story-intro'/);
+  assert.match(renderer, /intro: introTrack/);
+  assert.match(renderer, /numbers: introTrack/);
+
+  // На каждом слайде свой kind, и звук совпадает с тем, что на экране.
+  assert.match(renderer, /host\.dataset\.kind = slide\.kind/);
+  for (const kind of ['intro', 'numbers', 'track', 'top', 'artist', 'playlist', 'facts', 'months', 'final']) {
+    assert.match(renderer, new RegExp(`kind: '${kind}'`));
+  }
+  const assign = renderer.slice(renderer.indexOf('return slides.map((slide) => {'), renderer.indexOf('function storyIntroSound()'));
+  assert.match(assign, /blockForKind\[slide\.kind\]/);
+  assert.match(assign, /usedSoundKeys\.has\(key\)/);
+  assert.match(assign, /sound: currentSound/);
+
+  // Содержимое центрируется по вертикали, а не прижато к верху.
+  assert.match(css, /\.year-story-inner\s*\{[^}]*min-height:0;[^}]*margin:auto 0;/);
+  assert.doesNotMatch(css, /\.year-story-inner\s*\{[^}]*min-height:100%/);
+
+  // Кружки-кольца вокруг обложек убраны.
+  assert.doesNotMatch(css, /storyRing/);
+  assert.doesNotMatch(css, /year-story-artwrap::after/);
+  assert.doesNotMatch(css, /year-story-cover-wrap::after/);
+
+  // На каждой странице — своя анимация появления.
+  for (const keyframe of ['storyKickerIn', 'storyTitleIn', 'storyCoverIn', 'storyRowInLeft', 'storyRowInRight', 'storyFavIn', 'storyBtnPop', 'storyVibeIn', 'storyArtPop', 'storyNumWideIn']) {
+    assert.match(css, new RegExp(`@keyframes ${keyframe}`));
+  }
+  assert.match(css, /\[data-kind="intro"\] \.year-story-headline/);
+  assert.match(css, /\[data-kind="numbers"\] \.year-story-num\.wide/);
+  assert.match(css, /\[data-kind="track"\] \.year-story-inner > \.year-story-artwrap/);
+  assert.match(css, /\[data-kind="top"\] \.year-story-row:nth-child\(even\)/);
+  assert.match(css, /\[data-kind="artist"\] \.year-story-fav/);
+  assert.match(css, /\[data-kind="playlist"\] \.year-story-inner > \.year-story-cover-wrap/);
+  assert.match(css, /\[data-kind="final"\] \.year-story-vibe/);
+  assert.match(css, /\.year-story-card\.paused \.year-story-row-art/);
 });

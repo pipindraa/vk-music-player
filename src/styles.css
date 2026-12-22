@@ -841,7 +841,7 @@ body.year-story-open { overflow:hidden; }
 @keyframes story-in-next { from { transform:translateX(22px) scale(.985); } to { transform:none; } }
 @keyframes story-in-prev { from { transform:translateX(-22px) scale(.985); } to { transform:none; } }
 
-.year-story-inner { display:flex; flex-direction:column; gap:12px; width:100%; min-height:100%; margin:auto 0; min-width:0; }
+.year-story-inner { display:flex; flex-direction:column; gap:12px; width:100%; min-height:0; margin:auto 0; min-width:0; }
 .year-story-inner.center { align-items:center; text-align:center; justify-content:center; }
 .year-story-inner > * { animation:storyRise .5s cubic-bezier(.2,.8,.2,1) backwards; }
 .year-story-inner > *:nth-child(2) { animation-delay:.07s; }
@@ -879,8 +879,6 @@ body.year-story-open { overflow:hidden; }
 .year-story-art { width:150px; height:150px; border-radius:22px; font-size:48px; box-shadow:0 18px 46px rgba(0,0,0,.45), 0 0 48px color-mix(in srgb, var(--a) 50%, transparent); display:grid; place-items:center; overflow:hidden; }
 .year-story-art img { width:100%; height:100%; object-fit:cover; display:block; }
 .year-story-artwrap, .year-story-cover-wrap { position:relative; }
-.year-story-artwrap::after, .year-story-cover-wrap::after { content:''; position:absolute; inset:-9px; border-radius:28px; border:2px solid color-mix(in srgb, var(--a) 72%, #fff); pointer-events:none; animation:storyRing 2.7s cubic-bezier(.2,.7,.3,1) 1s infinite; }
-@keyframes storyRing { 0% { transform:scale(.92); opacity:0; } 30% { opacity:.85; } 100% { transform:scale(1.16); opacity:0; } }
 .year-story-badge { animation:storyBadgeIn .5s cubic-bezier(.2,1.35,.3,1) .24s backwards; }
 @keyframes storyBadgeIn { from { transform:scale(.5); } 65% { transform:scale(1.08); } to { transform:none; } }
 .year-story-num { animation-name:storyNumIn; }
@@ -1031,6 +1029,62 @@ body.year-story-open { overflow:hidden; }
 .year-story-hint { position:absolute; left:0; right:0; bottom:7px; z-index:3; text-align:center; color:#ffffff78; font-size:9.5px; pointer-events:none; }
 .year-story-card:hover .year-story-arrow { display:grid; }
 
+/* Появление слайдов: у каждого типа страницы своя живая анимация. */
+@keyframes storyKickerIn { from { transform:translateX(-22px) scaleX(.68); } 70% { transform:translateX(3px) scaleX(1.03); } to { transform:none; } }
+@keyframes storyTitleIn { from { transform:translateY(24px) scale(.86) rotate(-1.2deg); } 65% { transform:translateY(-4px) scale(1.03) rotate(.4deg); } to { transform:none; } }
+@keyframes storyCoverIn { from { transform:scale(.28) rotate(-22deg); } 62% { transform:scale(1.08) rotate(5deg); } 82% { transform:scale(.97) rotate(-1.5deg); } to { transform:none; } }
+@keyframes storyRowInLeft { from { transform:translateX(-42px) scale(.93) rotate(-1.2deg); } 68% { transform:translateX(5px) scale(1.015) rotate(.3deg); } to { transform:none; } }
+@keyframes storyRowInRight { from { transform:translateX(42px) scale(.93) rotate(1.2deg); } 68% { transform:translateX(-5px) scale(1.015) rotate(-.3deg); } to { transform:none; } }
+@keyframes storyFavIn { from { transform:translateX(34px) scale(.88) rotate(1.6deg); } 66% { transform:translateX(-4px) scale(1.025) rotate(-.5deg); } to { transform:none; } }
+@keyframes storyBtnPop { from { transform:translateY(16px) scale(.72); } 65% { transform:translateY(-2px) scale(1.06); } to { transform:none; } }
+@keyframes storyVibeIn { from { transform:translateY(26px) scale(.6) rotate(-4deg); } 62% { transform:translateY(-4px) scale(1.07) rotate(1.5deg); } 82% { transform:scale(.97) rotate(-.6deg); } to { transform:none; } }
+@keyframes storyArtPop { from { transform:scale(.35) rotate(-14deg); } 65% { transform:scale(1.1) rotate(3deg); } to { transform:none; } }
+@keyframes storyNumWideIn { from { transform:translateY(22px) scale(.82) rotate(-1.8deg); } 64% { transform:translateY(-3px) scale(1.04) rotate(.5deg); } to { transform:none; } }
+
+.year-story-slide[data-kind] .year-story-kicker { animation:storyKickerIn .58s cubic-bezier(.2,.9,.25,1) backwards; }
+.year-story-inner.center .year-story-kicker { transform-origin:center; }
+.year-story-slide[data-kind] .year-story-big-title,
+.year-story-slide[data-kind] .year-story-headline { animation:storyTitleIn .68s cubic-bezier(.16,1.22,.3,1) .08s backwards; }
+.year-story-slide[data-kind] .year-story-inner > .year-story-btn { animation-name:storyBtnPop; animation-duration:.56s; animation-timing-function:cubic-bezier(.16,1.32,.3,1); }
+
+/* 1. Интро: год выпрыгивает, заголовок и подпись подхватывают. */
+.year-story-slide[data-kind="intro"] .year-story-headline { animation-delay:.3s; }
+.year-story-slide[data-kind="intro"] .year-story-caption { animation-name:storyTitleIn; animation-duration:.6s; animation-timing-function:cubic-bezier(.16,1.2,.3,1); animation-delay:.42s; }
+.year-story-slide[data-kind="intro"] .year-story-swipe { animation:storyRise .5s cubic-bezier(.2,.8,.2,1) .62s backwards, storySwipe 1.6s ease-in-out 1.2s infinite alternate; }
+
+/* 2. Цифры: широкая плитка выпрыгивает первой, остальные — каскадом. */
+.year-story-slide[data-kind="numbers"] .year-story-num { animation-duration:.62s; animation-timing-function:cubic-bezier(.16,1.3,.3,1); }
+.year-story-slide[data-kind="numbers"] .year-story-num.wide { animation-name:storyNumWideIn; animation-duration:.72s; }
+
+/* 3. Трек года: обложка влетает с поворотом, затем плавно парит. */
+.year-story-slide[data-kind="track"] .year-story-inner > .year-story-artwrap { animation:storyCoverIn .88s cubic-bezier(.16,1.26,.3,1) .04s backwards, storyFloat 4.8s ease-in-out 1.25s infinite; }
+.year-story-slide[data-kind="track"] .year-story-artist { animation-name:storyTitleIn; animation-duration:.6s; animation-delay:.24s; }
+.year-story-slide[data-kind="track"] .year-story-badge { animation:storyBadgeIn .56s cubic-bezier(.2,1.35,.3,1) .5s backwards; }
+
+/* 4. Топ треков: строки влетают по очереди слева и справа. */
+.year-story-slide[data-kind="top"] .year-story-row,
+.year-story-slide[data-kind="artist"] .year-story-row { animation-name:storyRowInLeft; animation-duration:.62s; animation-timing-function:cubic-bezier(.2,1.12,.3,1); }
+.year-story-slide[data-kind="top"] .year-story-row:nth-child(even),
+.year-story-slide[data-kind="artist"] .year-story-row:nth-child(even) { animation-name:storyRowInRight; }
+.year-story-row .year-story-row-art,
+.year-story-row .year-story-artist-art { animation:storyArtPop .58s cubic-bezier(.2,1.32,.3,1) .16s backwards; }
+
+/* 5. Исполнитель: любимый трек выезжает справа, строки — каскадом. */
+.year-story-slide[data-kind="artist"] .year-story-fav { animation:storyFavIn .68s cubic-bezier(.16,1.22,.3,1) .34s backwards; }
+.year-story-slide[data-kind="artist"] .year-story-row:nth-child(1) .year-story-artist-art { animation-delay:.42s; }
+.year-story-slide[data-kind="artist"] .year-story-row:nth-child(2) .year-story-artist-art { animation-delay:.5s; }
+.year-story-slide[data-kind="artist"] .year-story-row:nth-child(3) .year-story-artist-art { animation-delay:.58s; }
+.year-story-slide[data-kind="artist"] .year-story-row:nth-child(4) .year-story-artist-art { animation-delay:.66s; }
+.year-story-slide[data-kind="artist"] .year-story-row:nth-child(5) .year-story-artist-art { animation-delay:.74s; }
+
+/* 6. Любимая подборка: обложка влетает с поворотом, карточка трека — следом. */
+.year-story-slide[data-kind="playlist"] .year-story-inner > .year-story-cover-wrap { animation:storyCoverIn .88s cubic-bezier(.16,1.26,.3,1) .04s backwards, storyFloat 5s ease-in-out 1.25s infinite; }
+.year-story-slide[data-kind="playlist"] .year-story-badge { animation:storyBadgeIn .56s cubic-bezier(.2,1.35,.3,1) .48s backwards; }
+.year-story-slide[data-kind="playlist"] .year-story-fav { animation:storyFavIn .66s cubic-bezier(.16,1.22,.3,1) .58s backwards; }
+
+/* 8. Финал: вайб выпрыгивает, кнопки — по очереди. */
+.year-story-slide[data-kind="final"] .year-story-vibe { animation-name:storyVibeIn; animation-duration:.74s; animation-timing-function:cubic-bezier(.16,1.3,.3,1); }
+
 /* Пауза замораживает всё декоративное движение и эквалайзер. */
 .year-story-card.paused .year-story-bg i,
 .year-story-card.paused .year-story-fx span,
@@ -1047,7 +1101,7 @@ body.year-story-open { overflow:hidden; }
 .year-story-card.paused .year-story-fact-collage > span,
 .year-story-card.paused .year-story-btn::after,
 .year-story-card.paused .year-story-vibe::after,
-.year-story-card.paused .year-story-artwrap::after,
-.year-story-card.paused .year-story-cover-wrap::after,
 .year-story-card.paused .year-story-badge,
+.year-story-card.paused .year-story-row-art,
+.year-story-card.paused .year-story-artist-art,
 .year-story-card.paused .year-story-heat-day.has { animation-play-state:paused; }

@@ -1279,38 +1279,31 @@ function buildYearStorySlides(report) {
   const topTrack = report.topTrack?.track || null;
   const artistFav = report.topArtist?.favorite?.track || null;
   const playlistFav = report.topPlaylists[0]?.favorite?.track || null;
-  const nextTrack = report.topTracks.find((item) => item.track && item.track.id !== topTrack?.id)?.track || null;
-  const fallbackSound = artistFav || topTrack;
-  // Саундтрек идёт блоками без повторов: сначала интрига (другой трек из топа),
-  // затем ровно на слайде «Трек года» включается сам трек года, потом любимый
-  // трек исполнителя и трек из любимой подборки.
-  const blockDefs = [
-    { track: nextTrack || artistFav || playlistFav || topTrack, start: 0, end: 2 },
-    { track: topTrack || nextTrack, start: 2, end: 5 },
-    { track: artistFav || playlistFav || nextTrack || topTrack, start: 5, end: 7 },
-    { track: playlistFav || artistFav || nextTrack || topTrack, start: 7, end: Number.POSITIVE_INFINITY },
-  ];
-  const soundtrack = [];
-  const usedSoundKeys = new Set();
-  for (const block of blockDefs) {
-    if (!block.track) continue;
-    const key = block.track.key || block.track.id || block.track.url;
-    if (usedSoundKeys.has(key)) continue;
-    usedSoundKeys.add(key);
-    soundtrack.push(block);
-  }
-  const soundForSlide = (index) => {
-    const exact = soundtrack.find((block) => index >= block.start && index < block.end);
-    if (exact) return exact.track;
-    let previous = null;
-    for (const block of soundtrack) if (block.start <= index) previous = block;
-    return previous?.track || soundtrack[0]?.track || topTrack;
+  // Спокойная нейтральная мелодия для интро: звучит до объявления трека года,
+  // чтобы не раскрывать главный трек раньше времени.
+  const introTrack = storyIntroSound();
+  // Саундтрек идёт непрерывными блоками и совпадает с тем, что на экране:
+  // интро (0–1) → трек года и топ (2–3) → любимый трек исполнителя (4) →
+  // любимый трек подборки и финальные слайды (5–8). Повторы не возвращаются.
+  const blockForKind = {
+    intro: introTrack,
+    numbers: introTrack,
+    track: topTrack || artistFav || playlistFav || introTrack,
+    top: topTrack || artistFav || playlistFav || introTrack,
+    artist: artistFav || topTrack || playlistFav || introTrack,
+    playlist: playlistFav || artistFav || topTrack || introTrack,
+    facts: playlistFav || artistFav || topTrack || introTrack,
+    months: playlistFav || artistFav || topTrack || introTrack,
+    final: playlistFav || artistFav || topTrack || introTrack,
   };
+  const usedSoundKeys = new Set();
+  let currentSound = introTrack;
   const minutes = Math.round(report.totalSeconds / 60);
   const eqMarkup = '<span class="year-story-eq" aria-hidden="true"><i></i><i></i><i></i><i></i></span>';
 
   if (!report.plays && !report.totalSeconds) {
     return [{
+      kind: 'empty',
       theme: 'theme-midnight',
       duration: 0,
       sound: null,
@@ -1324,6 +1317,7 @@ function buildYearStorySlides(report) {
   }
 
   slides.push({
+    kind: 'intro',
     theme: theme(0),
     duration: 5600,
     html: `<div class="year-story-inner center">
@@ -1336,6 +1330,7 @@ function buildYearStorySlides(report) {
   });
 
   slides.push({
+    kind: 'numbers',
     theme: theme(1),
     duration: 7400,
     html: `<div class="year-story-inner">
@@ -1354,6 +1349,7 @@ function buildYearStorySlides(report) {
   if (report.topTrack) {
     const item = report.topTrack;
     slides.push({
+      kind: 'track',
       theme: theme(2),
       duration: 8800,
       html: `<div class="year-story-inner center">
@@ -1376,6 +1372,7 @@ function buildYearStorySlides(report) {
         <span class="year-story-row-count">${item.plays} ${pluralBy(item.plays, 'раз', 'раза', 'раз')}</span>
       </button>`).join('');
     slides.push({
+      kind: 'top',
       theme: theme(3),
       duration: 9600,
       html: `<div class="year-story-inner">
@@ -1398,6 +1395,7 @@ function buildYearStorySlides(report) {
         <span class="year-story-row-bar"><span style="width:${Math.max(6, Math.round(item.plays / maxPlays * 100))}%"></span></span>
       </button>`).join('');
     slides.push({
+      kind: 'artist',
       theme: theme(4),
       duration: 9000,
       html: `<div class="year-story-inner">
@@ -1418,6 +1416,7 @@ function buildYearStorySlides(report) {
     const item = report.topPlaylists[0];
     const fav = item.favorite;
     slides.push({
+      kind: 'playlist',
       theme: theme(5),
       duration: 7600,
       html: `<div class="year-story-inner center">
@@ -1439,6 +1438,7 @@ function buildYearStorySlides(report) {
   const facts = yearFacts(report);
   if (facts.length) {
     slides.push({
+      kind: 'facts',
       theme: theme(6),
       duration: 9000,
       html: `<div class="year-story-inner">
@@ -1461,6 +1461,7 @@ function buildYearStorySlides(report) {
   if (report.months.some((seconds) => seconds > 0)) {
     const bestMonth = report.months.indexOf(Math.max(...report.months));
     slides.push({
+      kind: 'months',
       theme: theme(7),
       duration: 8400,
       html: `<div class="year-story-inner">
@@ -1474,6 +1475,7 @@ function buildYearStorySlides(report) {
   }
 
   slides.push({
+    kind: 'final',
     theme: theme(8),
     duration: 0,
     html: `<div class="year-story-inner center">
@@ -1487,7 +1489,25 @@ function buildYearStorySlides(report) {
     </div>`,
   });
 
-  return slides.map((slide, index) => ({ ...slide, sound: soundForSlide(index) }));
+  // Звук выбираем по типу слайда: блоки идут подряд и не повторяются.
+  return slides.map((slide) => {
+    const candidate = blockForKind[slide.kind] || currentSound;
+    const key = candidate.key || candidate.id || candidate.url;
+    if (!usedSoundKeys.has(key)) {
+      usedSoundKeys.add(key);
+      currentSound = candidate;
+    }
+    return { ...slide, sound: currentSound };
+  });
+}
+
+function storyIntroSound() {
+  return {
+    key: 'story-intro',
+    title: 'Спокойная мелодия',
+    artist: 'Итоги года',
+    url: new URL('./assets/story-intro.mp3', window.location.href).href,
+  };
 }
 
 function loadYearStory(year) {
@@ -1791,6 +1811,7 @@ function storyShowSlide(index, direction = 'next', { forceSound = false } = {}) 
   }
   const host = $('#year-story-slide');
   if (host) {
+    host.dataset.kind = slide.kind || 'generic';
     host.innerHTML = slide.html;
     host.classList.remove('enter', 'from-next', 'from-prev');
     void host.offsetWidth;
