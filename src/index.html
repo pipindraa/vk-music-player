@@ -8,11 +8,11 @@
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-  <div class="titlebar" id="titlebar"><span class="titlebar-mark">♫</span><span class="titlebar-name">Моя музыка</span></div>
+  <div class="titlebar" id="titlebar"><span class="titlebar-mark"><img src="assets/icon.png" alt=""></span><span class="titlebar-name">Моя музыка</span></div>
   <div class="app-shell">
     <aside class="sidebar">
       <div class="brand">
-        <div class="brand-mark">♫</div>
+        <div class="brand-mark"><img src="assets/icon.png" alt=""></div>
         <div>
           <strong>Моя музыка</strong>
           <span>локальная библиотека</span>
@@ -42,7 +42,6 @@
           <input id="search-input" type="search" placeholder="Поиск по исполнителю или треку" autocomplete="off">
           <kbd>Ctrl F</kbd>
         </label>
-        <button class="round-button" id="mini-toggle" title="Маленький плеер">⤡</button>
       </header>
 
       <section class="page-head">
@@ -238,9 +237,8 @@
     </main>
 
     <aside class="now-playing" aria-label="Сейчас играет">
-      <div class="mini-topline"><button class="mini-icon" id="mini-back" title="Развернуть плеер">⤢</button></div>
       <div class="mini-progress"><div id="mini-progress-bar"></div></div>
-      <div class="now-playing-heading"><span>Сейчас играет</span></div>
+      <div class="now-playing-heading"><span>Сейчас играет</span><button class="mini-toggle" id="mini-toggle" title="Маленький плеер" aria-label="Маленький плеер"><svg class="mini-toggle-shrink" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4v6h6"/><path d="M20 4l-6 6"/><path d="M10 20v-6H4"/><path d="M4 20l6-6"/></svg><svg class="mini-toggle-expand" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4h5v5"/><path d="M20 4l-6 6"/><path d="M9 20H4v-5"/><path d="M4 20l6-6"/></svg></button></div>
       <div class="current-art" id="current-art"><span>♫</span><button class="art-edit current-edit" id="current-art-edit" title="Сменить обложку" hidden>✎</button></div>
       <div class="current-info"><strong id="current-title">Ничего не играет</strong><span id="current-artist">Выберите трек в списке</span></div>
       <div class="player-controls">

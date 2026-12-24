@@ -3065,6 +3065,12 @@ function setMini(enabled) {
   document.body.classList.toggle('mini', enabled);
   if (!enabled) document.body.classList.remove('queue-open');
   localStorage.setItem('miniPlayer', enabled ? '1' : '0');
+  const toggle = $('#mini-toggle');
+  if (toggle) {
+    const title = enabled ? 'Развернуть плеер' : 'Маленький плеер';
+    toggle.title = title;
+    toggle.setAttribute('aria-label', title);
+  }
   if (enabled && state.current) {
     $('#current-title').textContent = state.current.title;
     $('#current-artist').textContent = state.current.artist;
@@ -3075,8 +3081,9 @@ function setMini(enabled) {
 function initMini() {
   const saved = localStorage.getItem('miniPlayer') === '1';
   if (saved) setMini(true);
-  $('#mini-toggle')?.addEventListener('click', () => setMini(true));
-  $('#mini-back')?.addEventListener('click', () => setMini(false));
+  // Одна кнопка «Сейчас играет»: разворачивает и сворачивает маленький плеер.
+  const miniToggle = $('#mini-toggle');
+  miniToggle?.addEventListener('click', () => setMini(!document.body.classList.contains('mini')));
   $('#mini-queue-toggle')?.addEventListener('click', () => document.body.classList.toggle('queue-open'));
   document.addEventListener('keydown', (event) => {
     // Esc в маленьком режиме сначала закрывает очередь, потом разворачивает плеер.
