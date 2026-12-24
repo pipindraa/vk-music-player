@@ -22,7 +22,13 @@ const MAX_AUDIO = 10000;
 // на диске. Иначе «990 из 994» остаётся на совести памяти о прошлых прогонах:
 // файл могли переименовать, и расхождение всплывёт только через месяц.
 const VERIFY_FILES = true;
-const UA = 'MoyaMuzyka/1.0 (local music player)';
+// Тот же браузерный User-Agent, что и у окна входа: ВК настороженно относится
+// к запросам от «неизвестного клиента» и может заморозить аккаунт. Плюс
+// небольшой интервал между запросами к api.vk.com, чтобы не долбить API пачкой.
+const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+const API_MIN_INTERVAL_MS = 220;
+let lastApiCallAt = 0;
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 // Имя основной папки библиотеки. Человек может выбрать папкой и её саму —
 // тогда новые файлы должны лечь рядом с музыкой, а не во вложенную копию.
 const MY_MUSIC_DIR = 'Моя музыка';
@@ -109,10 +115,25 @@ async function callApi(method, params, token, baseUrl = API_URL, signal = null) 
   url.searchParams.set('access_token', token);
   url.searchParams.set('v', API_VERSION);
   throwIfCancelled(signal);
+  // Вежливая пауза только для настоящего API (в тестах — локальный сервер).
+  if (baseUrl === API_URL) {
+    const wait = API_MIN_INTERVAL_MS - (Date.now() - lastApiCallAt);
+    if (wait > 0) await sleep(wait);
+    throwIfCancelled(signal);
+    lastApiCallAt = Date.now();
+  }
 
   let response;
   try {
-    response = await fetchWithTimeout(url.toString(), { headers: { 'user-agent': UA } }, REQUEST_TIMEOUT_MS, signal);
+    response = await fetchWithTimeout(url.toString(), {
+      headers: {
+        'user-agent': UA,
+        accept: 'application/json, text/plain, */*',
+        'accept-language': 'ru-RU,ru;q=0.9,en;q=0.8',
+        origin: 'https://vk.com',
+        referer: 'https://vk.com/',
+      },
+    }, REQUEST_TIMEOUT_MS, signal);
   } catch (error) {
     if (signal?.aborted) throw new SyncCancelledError();
     throw new VkError(0, `Нет связи с ВК: ${error?.message || 'запрос не прошёл'}`, method);

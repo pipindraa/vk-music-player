@@ -1,6 +1,6 @@
 {
   "name": "vk-music-player",
-  "version": "0.9.31",
+  "version": "0.9.32",
   "description": "Local VK-style music player for a personal music library",
   "main": "main.js",
   "author": "kiril",
@@ -58,7 +58,8 @@
           ]
         }
       ],
-      "artifactName": "MoyaMuzyka-Setup-${version}.${ext}"
+      "artifactName": "MoyaMuzyka-Setup-${version}.${ext}",
+      "icon": "build/icon.ico"
     },
     "nsis": {
       "oneClick": false,

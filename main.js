@@ -415,6 +415,7 @@ function createWindow() {
     minWidth: 1080,
     minHeight: 680,
     backgroundColor: '#0e1118',
+    icon: app.isPackaged ? undefined : path.join(__dirname, 'build', 'icon.png'),
     title: 'Моя музыка',
     autoHideMenuBar: true,
     menuBarVisible: false,
@@ -1322,8 +1323,14 @@ app.whenReady().then(() => {
   // Автосинхронизация при запуске: только если вход в ВК уже выполнен.
   // Токен не берём из файла — он живёт 15 минут, а сессия ВК живёт до выхода.
   setTimeout(() => {
-    vkLogin.restore().then((state) => {
+    vkLogin.restore().then(async (state) => {
       if (state !== 'restored' || syncJob) return;
+      // Автосинхронизация — не чаще раза в 10 минут: частые полные обходы
+      // «Моей музыки» и всех подборок при каждом запуске выглядят для ВК как
+      // подозрительная активность и могут привести к заморозке аккаунта.
+      const recentSettings = await readSettings().catch(() => ({}));
+      const lastAt = Date.parse(recentSettings.lastVkSync?.at || '');
+      if (Number.isFinite(lastAt) && Date.now() - lastAt < 10 * 60_000) return;
       runVkSync({ downloadFiles: true }).then((result) => {
         // Перечитывать библиотеку нужно только когда на диске что-то изменилось.
         const changed = result?.state === 'ok' && (result.summary?.downloaded || result.summary?.removed);

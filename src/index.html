@@ -38,11 +38,10 @@
       <header class="topbar">
         <div class="breadcrumbs" id="breadcrumbs"><span>Музыка</span><b>/</b><strong id="current-section">Моя музыка</strong></div>
         <label class="search-box">
-          <span>⌕</span>
+          <svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.2 4.2"/></svg>
           <input id="search-input" type="search" placeholder="Поиск по исполнителю или треку" autocomplete="off">
-          <kbd>Ctrl K</kbd>
+          <kbd>Ctrl F</kbd>
         </label>
-        <button class="round-button" id="theme-toggle" title="Переключить тему">☼</button>
         <button class="round-button" id="mini-toggle" title="Маленький плеер">⤡</button>
       </header>
 
@@ -121,7 +120,7 @@
             <button data-artist-scope="followed">Мои</button>
           </div>
           <label class="search-box artist-search">
-            <span>⌕</span>
+            <svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.2 4.2"/></svg>
             <input id="artist-filter" type="search" placeholder="Найти музыканта" autocomplete="off">
           </label>
         </div>
@@ -131,7 +130,6 @@
       <section class="playlists-page" id="playlists-page" hidden>
         <div class="artist-list-head">
           <h2>Все плейлисты <span id="playlists-total"></span></h2>
-          <span class="page-hint">Перетаскивайте плитки, чтобы менять порядок</span>
           <button class="text-button" id="playlist-create-page" title="Создать свой плейлист">＋ Новый плейлист</button>
         </div>
         <div class="playlist-grid wide" id="playlists-page-grid"></div>
@@ -157,7 +155,7 @@
               <h2>Тема оформления</h2>
               <button class="secondary-button" id="custom-theme-open">🎨 Своя тема</button>
             </div>
-            <p class="settings-hint">Выберите, как выглядит плеер. У каждой темы своя палитра, а справа видно, как в ней выглядят кнопки, поля и подписи. Кнопка ☼ в шапке тоже переключает темы по кругу.</p>
+            <p class="settings-hint">Выберите, как выглядит плеер. У каждой темы своя палитра, а справа видно, как в ней выглядят кнопки, поля и подписи.</p>
             <div class="theme-picker">
               <div class="theme-grid" id="theme-grid"></div>
               <div class="theme-sample" id="theme-sample" aria-hidden="true">
@@ -216,12 +214,19 @@
           <button class="text-button" id="clear-search" hidden>Очистить поиск</button>
         </div>
         <div class="sort-control">
-          <label for="sort-select">Сортировка</label>
-          <select id="sort-select">
-            <option value="recent">Сначала новые</option>
-            <option value="alpha">По алфавиту</option>
-            <option value="artist">По исполнителю</option>
-          </select>
+          <span class="sort-label" id="sort-label">Сортировка</span>
+          <div class="custom-select" id="sort-select">
+            <button type="button" class="custom-select-button" id="sort-select-button" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="sort-label sort-select-label">
+              <span id="sort-select-label">Сначала новые</span>
+              <svg class="custom-select-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+            </button>
+            <div class="custom-select-menu" id="sort-select-menu" role="listbox" hidden>
+              <button type="button" class="custom-select-option" role="option" data-sort-value="vk"><span>Как в ВК</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.3 4.3L19 7"/></svg></button>
+              <button type="button" class="custom-select-option" role="option" data-sort-value="recent"><span>Сначала новые</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.3 4.3L19 7"/></svg></button>
+              <button type="button" class="custom-select-option" role="option" data-sort-value="alpha"><span>По алфавиту</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.3 4.3L19 7"/></svg></button>
+              <button type="button" class="custom-select-option" role="option" data-sort-value="artist"><span>По исполнителю</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.3 4.3L19 7"/></svg></button>
+            </div>
+          </div>
         </div>
       </section>
 
@@ -233,9 +238,9 @@
     </main>
 
     <aside class="now-playing" aria-label="Сейчас играет">
-      <div class="mini-topline"><button class="mini-icon" id="mini-back" title="Развернуть плеер">⤢</button><button class="mini-icon" id="mini-theme" title="Тема">☼</button></div>
+      <div class="mini-topline"><button class="mini-icon" id="mini-back" title="Развернуть плеер">⤢</button></div>
       <div class="mini-progress"><div id="mini-progress-bar"></div></div>
-      <div class="now-playing-heading"><span>Сейчас играет</span><button class="icon-button" id="clear-queue" title="Очистить очередь">×</button></div>
+      <div class="now-playing-heading"><span>Сейчас играет</span></div>
       <div class="current-art" id="current-art"><span>♫</span><button class="art-edit current-edit" id="current-art-edit" title="Сменить обложку" hidden>✎</button></div>
       <div class="current-info"><strong id="current-title">Ничего не играет</strong><span id="current-artist">Выберите трек в списке</span></div>
       <div class="player-controls">
@@ -255,7 +260,11 @@
         <button class="player-button mini-queue-toggle" id="mini-queue-toggle" title="Очередь">☰</button>
       </div>
       <div class="progress-wrap"><span id="current-time">0:00</span><input id="progress" type="range" min="0" max="100" value="0"><span id="total-time">0:00</span></div>
-      <div class="volume-wrap"><span>⌁</span><input id="volume" type="range" min="0" max="1" step="0.01" value="0.8"><span>🔊</span></div>
+      <div class="volume-wrap">
+        <svg class="volume-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5h3.2L12 5.8v12.4l-4.8-3.7H4z"/><path d="M15.5 9.2a4 4 0 0 1 0 5.6"/></svg>
+        <input id="volume" type="range" min="0" max="1" step="0.01" value="0.8">
+        <svg class="volume-icon volume-icon-high" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5h3.2L12 5.8v12.4l-4.8-3.7H4z"/><path d="M15.2 8.5a5 5 0 0 1 0 7"/><path d="M18 6a8.6 8.6 0 0 1 0 12"/></svg>
+      </div>
       <div class="queue-heading"><span>Очередь</span><span id="queue-count">0</span></div>
       <div class="queue-list" id="queue-list"><div class="empty-queue">Добавьте трек в очередь</div></div>
       <audio id="audio"></audio>
@@ -375,7 +384,7 @@
         </div>
       </div>
       <label class="search-box playlist-search">
-        <span>⌕</span>
+        <svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.2 4.2"/></svg>
         <input id="playlist-search" type="search" placeholder="Найти трек в библиотеке" autocomplete="off">
       </label>
       <div class="playlist-new-row" id="playlist-new-row" hidden>
@@ -480,7 +489,10 @@
       <div class="year-story-top">
         <button class="year-story-year" id="year-story-year" title="Сменить год">2026</button>
         <div class="year-story-controls">
-          <button class="year-story-icon" id="year-story-sound" title="Выключить фоновую музыку">🔊</button>
+          <button class="year-story-icon" id="year-story-sound" title="Выключить фоновую музыку" aria-pressed="true">
+            <svg class="story-sound-on" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5h3.2L12 5.8v12.4l-4.8-3.7H4z"/><path d="M15.2 8.5a5 5 0 0 1 0 7"/><path d="M18 6a8.6 8.6 0 0 1 0 12"/></svg>
+            <svg class="story-sound-off" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5h3.2L12 5.8v12.4l-4.8-3.7H4z"/><path d="m16 9.5 5 5M21 9.5l-5 5"/></svg>
+          </button>
           <button class="year-story-icon" id="year-story-pause" title="Пауза">❚❚</button>
           <button class="year-story-icon" id="year-story-close" title="Закрыть">×</button>
         </div>

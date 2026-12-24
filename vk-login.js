@@ -46,7 +46,13 @@ async function probeToken(token) {
   url.searchParams.set('v', '5.199');
   try {
     const response = await fetch(url, {
-      headers: { 'user-agent': 'MoyaMuzyka/1.0 (local music player)' },
+      headers: {
+        'user-agent': UA,
+        accept: 'application/json, text/plain, */*',
+        'accept-language': 'ru-RU,ru;q=0.9,en;q=0.8',
+        origin: 'https://vk.com',
+        referer: 'https://vk.com/',
+      },
     });
     const data = await response.json();
     if (data.error) {
@@ -230,8 +236,13 @@ class VkLogin {
         signal: controller.signal,
         headers: {
           cookie,
+          accept: 'application/json, text/plain, */*',
+          'accept-language': 'ru-RU,ru;q=0.9,en;q=0.8',
           origin: 'https://vk.ru',
           referer: 'https://vk.ru/',
+          'sec-fetch-site': 'same-site',
+          'sec-fetch-mode': 'cors',
+          'sec-fetch-dest': 'empty',
           'user-agent': UA,
         },
       });
@@ -296,8 +307,18 @@ class VkLogin {
 
       win.once('ready-to-show', () => win.show());
 
+      // Проверяем сессию после загрузок и по таймеру: VK ID может не менять URL.
+      // Не чаще раза в 5 секунд: раньше окно входа могло дёргать web_token и
+      // audio.get каждые 1.8 секунды, и ВК принимал это за подозрительную
+      // активность (аккаунт уходил в заморозку). Пока идёт проверка, новую не
+      // запускаем; одна проверка — не больше двух запросов.
+      let lastCheck = 0;
+      let checking = false;
       const check = async () => {
-        if (settled) return;
+        if (settled || checking) return;
+        if (Date.now() - lastCheck < 5000) return;
+        lastCheck = Date.now();
+        checking = true;
         try {
           // Пока нет сессионной куки, ВК всё равно ответит unauthorized — незачем
           // открывать скрытое окно и тратить запросы.
@@ -315,11 +336,12 @@ class VkLogin {
             this.onStatus({ stage: 'probe-failed', code: result.code });
           }
         } catch { /* страница ещё не готова — ждём следующий тик */ }
+        finally { checking = false; }
       };
 
       // Проверяем сессию после загрузок и по таймеру: VK ID может не менять URL.
-      win.webContents.on('did-finish-load', () => setTimeout(check, 800));
-      const timer = setInterval(() => { if (!win.isDestroyed()) check(); }, 1800);
+      win.webContents.on('did-finish-load', () => setTimeout(check, 1200));
+      const timer = setInterval(() => { if (!win.isDestroyed()) check(); }, 5000);
 
       win.on('closed', () => {
         this.loginWindow = null;

@@ -17,8 +17,9 @@ const state = {
   search: '',
   // Поиск с главной идёт по всей библиотеке, а не только по «Моей музыке».
   searchAll: false,
-  // По умолчанию всегда «Сначала новые»: свежее сверху.
+  // По умолчанию «Сначала новые»: свежее сверху. В подборках — порядок ВК.
   sort: localStorage.getItem('sortMode') || 'recent',
+  playlistSort: localStorage.getItem('playlistSortMode') || 'vk',
   current: null,
   queue: [],
   // Свои обложки, поставленные вручную: «вернуть автоматическую» показываем
@@ -152,6 +153,118 @@ function coverFor(track) {
   return state.covers.get(coverKey(track)) || null;
 }
 
+// ---- Сгенерированные обложки -----------------------------------------------
+// Если у трека/исполнителя/подборки нет настоящей картинки, вместо скучной
+// буквы на однотонном фоне рисуем уникальную абстрактную обложку в духе ВК:
+// градиенты, мягкие пятна, волны, орбы и лепестки. Всё детерминировано по
+// названию, поэтому одна и та же песня всегда выглядит одинаково.
+const generatedCoverCache = new Map();
+const GENERATED_COVER_PALETTES = [
+  ['#7ed957', '#2eae55', '#0f6b3a', '#e2ff9e'],
+  ['#c2ccff', '#8ea2ff', '#5a6cff', '#f0f2ff'],
+  ['#1554ff', '#00b7ff', '#1736b8', '#c8f4ff'],
+  ['#ff5fc8', '#9b4dff', '#5d2bb8', '#ffd6f2'],
+  ['#ffb27a', '#ff7a59', '#c2410c', '#ffe9c9'],
+  ['#6a55ff', '#a05cff', '#2a1b7a', '#e2d4ff'],
+  ['#00d4c8', '#0096a8', '#0b3d6b', '#b6fff5'],
+  ['#ff7a59', '#ff4f8b', '#8e1b5b', '#ffe0b8'],
+  ['#25c281', '#0e7a5f', '#0a3d3a', '#c8ffdc'],
+  ['#2b3f9e', '#5b4bf0', '#10173f', '#a9bcff'],
+  ['#ff3d6e', '#c81d6b', '#5a0f33', '#ffc2d2'],
+  ['#0ea5e9', '#2563eb', '#0b1e5b', '#b6f3ff'],
+  ['#ffcc33', '#ff8a00', '#b83a0b', '#fff2b8'],
+  ['#8be9fd', '#bd93f9', '#44475a', '#ffffff'],
+  ['#ff6b6b', '#ffb86c', '#7a2e6b', '#ffe8d6'],
+  ['#20bfa0', '#3b82f6', '#1e1b6b', '#d8fff4'],
+];
+
+function coverHash(value) {
+  let hash = 2166136261 >>> 0;
+  const text = String(value || 'cover');
+  for (let i = 0; i < text.length; i += 1) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return hash >>> 0;
+}
+
+function mulberry32(seed) {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function generatedCoverUrl(seed) {
+  const key = String(seed || 'cover');
+  if (generatedCoverCache.has(key)) return generatedCoverCache.get(key);
+  const hash = coverHash(key);
+  const p = GENERATED_COVER_PALETTES[hash % GENERATED_COVER_PALETTES.length];
+  const variant = Math.floor(hash / GENERATED_COVER_PALETTES.length) % 6;
+  const rnd = mulberry32(hash ^ 0x9e3779b9);
+  const R = (min, max) => min + (max - min) * rnd();
+  let body = '';
+  if (variant === 0) {
+    body = `<g filter="url(#blur)">
+      <circle cx="${R(40, 150)}" cy="${R(40, 170)}" r="${R(90, 140)}" fill="${p[3]}" opacity=".72"/>
+      <circle cx="${R(220, 330)}" cy="${R(190, 320)}" r="${R(100, 150)}" fill="${p[0]}" opacity=".8"/>
+      <circle cx="${R(220, 330)}" cy="${R(15, 110)}" r="${R(70, 110)}" fill="#ffffff" opacity=".28"/>
+      <circle cx="${R(15, 120)}" cy="${R(250, 340)}" r="${R(70, 110)}" fill="${p[2]}" opacity=".6"/>
+    </g>
+    <circle cx="${R(90, 270)}" cy="${R(90, 270)}" r="${R(50, 90)}" fill="url(#orb)" opacity=".55" filter="url(#blur2)"/>
+    <circle cx="${R(110, 250)}" cy="${R(110, 250)}" r="${R(28, 52)}" fill="none" stroke="#fff" stroke-opacity=".35" stroke-width="8"/>`;
+  } else if (variant === 1) {
+    body = `<circle cx="${R(60, 300)}" cy="${R(50, 170)}" r="${R(80, 140)}" fill="${p[3]}" opacity=".55" filter="url(#blur)"/>
+    <path d="M-20 245 C 60 ${R(150, 220)} 130 ${R(260, 330)} 210 ${R(190, 250)} S 330 ${R(170, 260)} 380 210 L380 380 L-20 380Z" fill="${p[3]}" opacity=".5"/>
+    <path d="M-20 285 C 70 ${R(200, 260)} 150 ${R(300, 350)} 240 ${R(230, 280)} S 340 ${R(210, 280)} 380 260 L380 380 L-20 380Z" fill="${p[0]}" opacity=".62"/>
+    <path d="M-20 322 C 80 ${R(260, 300)} 170 340 260 ${R(280, 320)} S 350 290 380 300 L380 380 L-20 380Z" fill="${p[2]}" opacity=".58"/>
+    <circle cx="${R(210, 330)}" cy="${R(55, 140)}" r="${R(18, 34)}" fill="#fff" opacity=".5" filter="url(#blur2)"/>`;
+  } else if (variant === 2) {
+    body = `<circle cx="${R(120, 240)}" cy="${R(110, 230)}" r="${R(95, 135)}" fill="url(#orb)" filter="url(#blur2)"/>
+    <circle cx="180" cy="180" r="${R(118, 140)}" fill="none" stroke="${p[3]}" stroke-opacity=".45" stroke-width="10"/>
+    <circle cx="180" cy="180" r="${R(148, 168)}" fill="none" stroke="#fff" stroke-opacity=".24" stroke-width="3" stroke-dasharray="4 12"/>
+    <g fill="#fff" opacity=".6">${Array.from({ length: 5 }, () => `<circle cx="${R(30, 330).toFixed(1)}" cy="${R(30, 330).toFixed(1)}" r="${R(2, 5).toFixed(1)}"/>`).join('')}</g>`;
+  } else if (variant === 3) {
+    body = `<g filter="url(#blur)">
+      <circle cx="${R(40, 140)}" cy="${R(210, 340)}" r="${R(80, 120)}" fill="${p[0]}" opacity=".8"/>
+      <circle cx="${R(230, 340)}" cy="${R(20, 120)}" r="${R(70, 110)}" fill="${p[3]}" opacity=".7"/>
+    </g>
+    <g fill="url(#orb)" opacity=".82">
+      <circle cx="${R(75, 150)}" cy="${R(75, 150)}" r="${R(38, 62)}"/>
+      <circle cx="${R(210, 290)}" cy="${R(65, 150)}" r="${R(26, 46)}"/>
+      <circle cx="${R(185, 290)}" cy="${R(215, 300)}" r="${R(34, 60)}"/>
+      <circle cx="${R(55, 130)}" cy="${R(235, 310)}" r="${R(18, 36)}"/>
+    </g>
+    <circle cx="${R(115, 245)}" cy="${R(115, 245)}" r="${R(16, 26)}" fill="#fff" opacity=".55"/>`;
+  } else if (variant === 4) {
+    body = `<g fill="none" stroke-linecap="round" filter="url(#blur2)">
+      <path d="M-30 ${R(90, 150)} C 90 ${R(20, 80)} 180 ${R(220, 300)} 390 ${R(170, 260)}" stroke="${p[3]}" stroke-width="${R(46, 70)}" opacity=".68"/>
+      <path d="M-30 ${R(220, 290)} C 100 ${R(130, 220)} 230 ${R(300, 350)} 390 ${R(70, 150)}" stroke="${p[0]}" stroke-width="${R(40, 62)}" opacity=".72"/>
+      <path d="M-30 ${R(300, 350)} C 120 ${R(240, 300)} 240 ${R(30, 100)} 390 ${R(290, 340)}" stroke="${p[2]}" stroke-width="${R(34, 54)}" opacity=".55"/>
+    </g>
+    <circle cx="${R(100, 260)}" cy="${R(100, 260)}" r="${R(34, 60)}" fill="#fff" opacity=".3" filter="url(#blur)"/>`;
+  } else {
+    body = `<g transform="translate(180 180) rotate(${R(0, 90).toFixed(1)})">
+      <g filter="url(#blur2)">
+        ${[0, 60, 120, 180, 240, 300].map((angle, index) => `<ellipse cx="0" cy="-78" rx="38" ry="86" fill="${index % 2 ? p[0] : p[3]}" opacity="${index % 2 ? '.68' : '.55'}" transform="rotate(${angle})"/>`).join('')}
+      </g>
+      <circle r="36" fill="url(#orb)"/>
+    </g>`;
+  }
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 360"><defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${p[0]}"/><stop offset=".52" stop-color="${p[1]}"/><stop offset="1" stop-color="${p[2]}"/></linearGradient><radialGradient id="orb" cx=".35" cy=".3" r=".78"><stop offset="0" stop-color="#ffffff" stop-opacity=".95"/><stop offset=".45" stop-color="${p[3]}"/><stop offset="1" stop-color="${p[1]}" stop-opacity=".18"/></radialGradient><filter id="blur" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="34"/></filter><filter id="blur2" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="16"/></filter></defs><rect width="360" height="360" fill="url(#bg)"/>${body}<rect width="360" height="360" fill="none" stroke="#ffffff" stroke-opacity=".12" stroke-width="2"/></svg>`;
+  const url = `data:image/svg+xml,${encodeURIComponent(svg)}`;
+  generatedCoverCache.set(key, url);
+  return url;
+}
+
+function generatedCoverMarkup(seed) {
+  return `<img class="generated-cover" src="${generatedCoverUrl(seed)}" alt="" loading="lazy" draggable="false">`;
+}
+
 // Search treats "$" as "s": people type "$uicideboy$" as "suicideboys",
 // and without this such artists are impossible to find.
 function searchKey(value) {
@@ -169,6 +282,38 @@ function searchHaystack(track) {
 function isHome() {
   // Активный поиск с главной показывает список результатов вместо плиток.
   return state.view === 'home' && !state.playlist && !state.artist && !(state.searchAll && state.search.trim());
+}
+
+// Треки подборки в том порядке, в каком они лежат в ВК (trackIds из базы).
+function playlistTracksInOrder(name) {
+  const info = playlistInfo(name);
+  const keys = Array.isArray(info?.trackIds) ? info.trackIds : [];
+  const order = new Map(keys.map((key, index) => [key, index]));
+  const byAdded = (track) => (typeof track.addedOrder === 'number' ? track.addedOrder : Number.MAX_SAFE_INTEGER);
+  const source = uniqueTracks().filter((track) => trackInPlaylist(track, name));
+  if (!keys.length) return source;
+  return [...source].sort((a, b) => {
+    const ai = order.has(a.key) ? order.get(a.key) : Number.MAX_SAFE_INTEGER;
+    const bi = order.has(b.key) ? order.get(b.key) : Number.MAX_SAFE_INTEGER;
+    return ai - bi || byAdded(a) - byAdded(b);
+  });
+}
+
+function currentSort() {
+  return state.playlist ? (state.playlistSort || 'vk') : (state.sort || 'recent');
+}
+
+const SORT_LABELS = { vk: 'Как в ВК', recent: 'Сначала новые', alpha: 'По алфавиту', artist: 'По исполнителю' };
+
+function renderSortControl() {
+  const value = currentSort();
+  const label = $('#sort-select-label');
+  if (label) label.textContent = SORT_LABELS[value] || SORT_LABELS.recent;
+  document.querySelectorAll('#sort-select-menu [data-sort-value]').forEach((option) => {
+    const active = option.dataset.sortValue === value;
+    option.classList.toggle('active', active);
+    option.setAttribute('aria-selected', active ? 'true' : 'false');
+  });
 }
 
 function visibleTracks() {
@@ -191,10 +336,18 @@ function visibleTracks() {
     source = source.filter((track) => searchHaystack(track).includes(needle));
   }
   const byAdded = (track) => (typeof track.addedOrder === 'number' ? track.addedOrder : Number.MAX_SAFE_INTEGER);
-  // «Сначала новые» — базовая сортировка везде. В «Моей музыке» порядок берётся
-  // из ВК, у остальных свежесть определяется по времени файла.
-  if (state.sort === 'artist') source = [...source].sort((a, b) => a.artist.localeCompare(b.artist, 'ru') || a.title.localeCompare(b.title, 'ru'));
-  else if (state.sort === 'alpha') source = [...source].sort((a, b) => `${a.artist} ${a.title}`.localeCompare(`${b.artist} ${b.title}`, 'ru'));
+  const mode = currentSort();
+  // «Как в ВК» в подборке — порядок самой подборки, а не порядок «Моей музыки».
+  if (mode === 'vk' && state.playlist) {
+    const info = playlistInfo(state.playlist);
+    const order = new Map((info?.trackIds || []).map((key, index) => [key, index]));
+    source = [...source].sort((a, b) => {
+      const ai = order.has(a.key) ? order.get(a.key) : Number.MAX_SAFE_INTEGER;
+      const bi = order.has(b.key) ? order.get(b.key) : Number.MAX_SAFE_INTEGER;
+      return ai - bi || byAdded(a) - byAdded(b);
+    });
+  } else if (mode === 'artist') source = [...source].sort((a, b) => a.artist.localeCompare(b.artist, 'ru') || a.title.localeCompare(b.title, 'ru'));
+  else if (mode === 'alpha') source = [...source].sort((a, b) => `${a.artist} ${a.title}`.localeCompare(`${b.artist} ${b.title}`, 'ru'));
   else source = [...source].sort((a, b) => byAdded(a) - byAdded(b) || (b.mtimeMs || 0) - (a.mtimeMs || 0));
   return source;
 }
@@ -516,16 +669,14 @@ function updateHeader(tracks) {
     editButton.title = mine ? 'Переименовать или удалить плейлист' : 'Удалить подборку из плеера — треки останутся';
   }
   $('#clear-search').hidden = !state.search;
-  // Селектор всегда показывает фактическую сортировку.
-  const select = $('#sort-select');
-  if (select && document.activeElement !== select) select.value = state.sort;
+  // Выпадашка всегда показывает фактическую сортировку.
+  renderSortControl();
 }
 
 function playlistCoverMarkup(name) {
   const url = state.covers.get(`playlist\u0000${name}`);
   if (url) return `<span class="playlist-cover"><img src="${url}" alt="" loading="lazy" draggable="false"></span>`;
-  const initial = (name || '?').trim().charAt(0).toUpperCase();
-  return `<span class="playlist-cover art-placeholder"><span>${escapeHtml(initial || '♫')}</span></span>`;
+  return `<span class="playlist-cover art-placeholder art-generated">${generatedCoverMarkup(`playlist:${name || ''}`)}</span>`;
 }
 
 // Кто автор подборки: у своих — человек, у чужих — владелец из ВК.
@@ -556,8 +707,28 @@ function playlistOwnerMarkup(playlist) {
 function artistCoverMarkup(name) {
   const url = state.covers.get(`artist\u0000${name}`);
   if (url) return `<span class="artist-art"><img src="${url}" alt="" loading="lazy" draggable="false"></span>`;
-  const initial = (name || '?').trim().charAt(0).toUpperCase();
-  return `<span class="artist-art art-placeholder"><span>${escapeHtml(initial || '♫')}</span></span>`;
+  return `<span class="artist-art art-placeholder art-generated">${generatedCoverMarkup(`artist:${name || ''}`)}</span>`;
+}
+
+// Плитка подборки как в ВК: при наведении появляются редактирование, Play и
+// «Перемешать» (вместо ненужной кнопки «Поделиться»).
+function playlistTileMarkup(playlist) {
+  const name = escapeHtml(playlist.name);
+  const rawName = escapeHtml(playlist.name);
+  return `
+    <div class="playlist-tile" role="button" tabindex="0" draggable="true" data-open-playlist="${name}" aria-label="${name}">
+      <span class="tile-art">
+        ${playlistCoverMarkup(playlist.name)}
+        <span class="tile-hover">
+          ${playlist.editable ? `<button type="button" class="tile-action tile-action-edit" data-playlist-action="edit" data-playlist-name="${rawName}" title="Изменить плейлист" aria-label="Изменить плейлист"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4.2L19.4 8.8a2.1 2.1 0 0 0 0-3L18.2 4.6a2.1 2.1 0 0 0-3 0L4 15.8V20Z"/><path d="m13.8 6 4.2 4.2"/></svg></button>` : '<span class="tile-action-spacer" aria-hidden="true"></span>'}
+          <button type="button" class="tile-action tile-action-play" data-playlist-action="play" data-playlist-name="${rawName}" title="Слушать плейлист" aria-label="Слушать плейлист"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.2v13.6a.7.7 0 0 0 1.08.6l10.4-6.8a.7.7 0 0 0 0-1.2L9.08 4.6A.7.7 0 0 0 8 5.2Z" fill="currentColor" stroke="none"/></svg></button>
+          <button type="button" class="tile-action tile-action-shuffle" data-playlist-action="shuffle" data-playlist-name="${rawName}" title="Перемешать" aria-label="Перемешать"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h3.2c4.6 0 6.6 10 11.2 10H21"/><path d="m18 14 3 3-3 3"/><path d="M3 17h3.2c1.4 0 2.6-.9 3.7-2.1M13.9 9.1C15 7.9 16.2 7 17.4 7H21"/><path d="m18 4 3 3-3 3"/></svg></button>
+        </span>
+      </span>
+      <span class="tile-name">${name}</span>
+      ${playlistOwnerMarkup(playlist)}
+      <span class="tile-count">${playlist.count} ${pluralTracks(playlist.count)}</span>
+    </div>`;
 }
 
 // Раздел «Плейлисты»: плитки с обложкой из ВК, автором и числом треков.
@@ -569,13 +740,7 @@ function renderPlaylistsPage() {
   if (!active) return;
   const playlists = realPlaylists();
   $('#playlists-total').textContent = `${playlists.length} ${pluralBy(playlists.length, 'плейлист', 'плейлиста', 'плейлистов')}`;
-  $('#playlists-page-grid').innerHTML = playlists.map((playlist) => `
-    <button class="playlist-tile" draggable="true" data-open-playlist="${escapeHtml(playlist.name)}">
-      <span class="tile-art">${playlistCoverMarkup(playlist.name)}</span>
-      <span class="tile-name">${escapeHtml(playlist.name)}</span>
-      ${playlistOwnerMarkup(playlist)}
-      <span class="tile-count">${playlist.count} ${pluralTracks(playlist.count)}</span>
-    </button>`).join('') || '<div class="shelf-empty">Плейлистов пока нет</div>';
+  $('#playlists-page-grid').innerHTML = playlists.map(playlistTileMarkup).join('') || '<div class="shelf-empty">Плейлистов пока нет</div>';
   queuePlaylistCovers();
 }
 
@@ -684,13 +849,7 @@ function renderHome() {
   renderHomeRecent();
 
   const grid = $('#playlist-grid');
-  grid.innerHTML = realPlaylists().map((playlist) => `
-    <button class="playlist-tile" draggable="true" data-open-playlist="${escapeHtml(playlist.name)}">
-      <span class="tile-art">${playlistCoverMarkup(playlist.name)}</span>
-      <span class="tile-name">${escapeHtml(playlist.name)}</span>
-      ${playlistOwnerMarkup(playlist)}
-      <span class="tile-count">${playlist.count} ${pluralTracks(playlist.count)}</span>
-    </button>`).join('') || '<div class="shelf-empty">Плейлистов пока нет</div>';
+  grid.innerHTML = realPlaylists().map(playlistTileMarkup).join('') || '<div class="shelf-empty">Плейлистов пока нет</div>';
 
   const artists = artistSummary();
   const visible = artists.slice(0, 12);
@@ -1544,7 +1703,7 @@ function updateStorySoundButton() {
   const button = $('#year-story-sound');
   if (!button) return;
   const on = storySoundOn();
-  button.textContent = on ? '🔊' : '🔇';
+  button.classList.toggle('sound-off', !on);
   button.title = on ? 'Выключить фоновую музыку' : 'Включить фоновую музыку';
   button.setAttribute('aria-pressed', on ? 'true' : 'false');
 }
@@ -2038,9 +2197,9 @@ function artMarkup(track, className = 'mini-art', { editable = true } = {}) {
   const cover = coverFor(track);
   const art = cover
     ? `<img src="${cover}" alt="" loading="lazy" draggable="false">`
-    : `<span>${escapeHtml((track.artist || '♫').trim().charAt(0).toUpperCase() || '♫')}</span>`;
+    : generatedCoverMarkup(`track:${track.artist || ''}\u0000${track.title || ''}`);
   const edit = editable ? `<button class="art-edit" data-cover-edit="${track.id}" title="Сменить обложку">✎</button>` : '';
-  return `<div class="${className}${cover ? '' : ' art-placeholder'}${editable ? ' art-editable' : ''}">${art}${edit}</div>`;
+  return `<div class="${className}${cover ? '' : ' art-placeholder art-generated'}${editable ? ' art-editable' : ''}">${art}${edit}</div>`;
 }
 
 function renderTracks(options = {}) {
@@ -2118,9 +2277,9 @@ function appendTracksChunk() {
       <div class="track-main">${artMarkup(track)}<div class="track-text"><span class="track-title">${escapeHtml(track.title)}</span><span class="track-artist">${escapeHtml(track.artist)}</span></div></div>
       <span class="track-playlist">${escapeHtml((track.playlists || []).join(', '))}</span>
       <div class="track-actions">
-        <button data-reveal-track="${track.id}" title="Показать файл в проводнике">📂</button>
-        <button data-delete-track="${track.id}" title="Удалить трек (файл уедет в «Восстановленные»)">🗑</button>
-        <button data-add-track="${track.id}" title="Добавить в плейлист">＋</button>
+        <button class="track-action track-action-reveal" data-reveal-track="${track.id}" title="Показать файл в проводнике" aria-label="Показать файл в проводнике"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v8.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2V7Z"/><path d="M3.5 10.5h17"/></svg></button>
+        <button class="track-action track-action-delete" data-delete-track="${track.id}" title="Удалить трек (файл уедет в «Восстановленные»)" aria-label="Удалить трек"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16"/><path d="M9 7V4.8h6V7"/><path d="M6.5 7l.8 12.2a1.8 1.8 0 0 0 1.8 1.6h5.8a1.8 1.8 0 0 0 1.8-1.6L17.5 7"/><path d="M10 11v6M14 11v6"/></svg></button>
+        <button class="track-action track-action-add" data-add-track="${track.id}" title="Добавить в плейлист" aria-label="Добавить в плейлист"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
       </div>
     </div>`).join('');
   list.insertAdjacentHTML('beforeend', html);
@@ -2132,7 +2291,7 @@ function appendTracksChunk() {
 function renderQueue() {
   $('#queue-count').textContent = state.queue.length;
   $('#queue-list').innerHTML = state.queue.length ? state.queue.map((track) => `
-    <div class="queue-item" data-queue-id="${track.id}">${artMarkup(track, 'mini-art small', { editable: false })}<div class="queue-item-text"><strong>${escapeHtml(track.title)}</strong><span>${escapeHtml(track.artist)}</span></div><button class="queue-add" data-queue-add="${track.id}" title="Добавить в плейлист">＋</button></div>`).join('') : '<div class="empty-queue">Добавьте трек в очередь</div>';
+    <div class="queue-item" data-queue-id="${track.id}">${artMarkup(track, 'mini-art small', { editable: false })}<div class="queue-item-text"><strong>${escapeHtml(track.title)}</strong><span>${escapeHtml(track.artist)}</span></div><button class="queue-add" data-queue-add="${track.id}" title="Добавить в плейлист" aria-label="Добавить в плейлист"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button></div>`).join('') : '<div class="empty-queue">Добавьте трек в очередь</div>';
 }
 
 // Один обработчик на список вместо тысячи: строки догружаются по ходу прокрутки,
@@ -2474,9 +2633,9 @@ function applyCoverToDom(track, url) {
 function setCurrentArt(track, url) {
   const art = $('#current-art');
   if (!art) return;
-  const initial = (track?.artist || '♫').trim().charAt(0).toUpperCase() || '♫';
-  art.classList.toggle('art-placeholder', !url);
-  art.innerHTML = `${url ? `<img src="${url}" alt="">` : `<span>${escapeHtml(initial)}</span>`}<button class="art-edit current-edit" id="current-art-edit" title="Сменить обложку" ${state.current ? '' : 'hidden'}>✎</button>`;
+  const src = url || generatedCoverUrl(track ? `track:${track.artist || ''}\u0000${track.title || ''}` : 'empty');
+  art.classList.remove('art-placeholder');
+  art.innerHTML = `<img src="${src}" alt=""><button class="art-edit current-edit" id="current-art-edit" title="Сменить обложку" ${state.current ? '' : 'hidden'}>✎</button>`;
 }
 
 // ---- Своя обложка трека ------------------------------------------------------
@@ -2593,16 +2752,16 @@ async function resetTrackCover(track) {
     state.coverMisses?.delete(coverKey(track));
     const art = $('#current-art');
     if (state.current?.id === track.id && art) setCurrentArt(track, null);
-    const initial = (track.artist || '♫').trim().charAt(0).toUpperCase() || '♫';
+    const generated = generatedCoverMarkup(`track:${track.artist || ''}\u0000${track.title || ''}`);
     for (const node of document.querySelectorAll(`[data-track-id="${track.id}"] .mini-art`)) {
       const editable = node.classList.contains('art-editable');
       node.classList.add('art-placeholder');
-      node.innerHTML = `<span>${escapeHtml(initial)}</span>${editable ? `<button class="art-edit" data-cover-edit="${track.id}" title="Сменить обложку">✎</button>` : ''}`;
+      node.innerHTML = `${generated}${editable ? `<button class="art-edit" data-cover-edit="${track.id}" title="Сменить обложку">✎</button>` : ''}`;
     }
     const queueRow = document.querySelector(`[data-queue-id="${track.id}"] .mini-art`);
     if (queueRow) {
       queueRow.classList.add('art-placeholder');
-      queueRow.innerHTML = `<span>${escapeHtml(initial)}</span>`;
+      queueRow.innerHTML = generated;
     }
     closeCoverMenu();
     // Ищем обложку заново: это и есть «автоматическая».
@@ -2918,8 +3077,6 @@ function initMini() {
   if (saved) setMini(true);
   $('#mini-toggle')?.addEventListener('click', () => setMini(true));
   $('#mini-back')?.addEventListener('click', () => setMini(false));
-  // В маленьком режиме кнопка темы тоже запоминает выбор.
-  $('#mini-theme')?.addEventListener('click', toggleTheme);
   $('#mini-queue-toggle')?.addEventListener('click', () => document.body.classList.toggle('queue-open'));
   document.addEventListener('keydown', (event) => {
     // Esc в маленьком режиме сначала закрывает очередь, потом разворачивает плеер.
@@ -3050,12 +3207,41 @@ function finishPlaylistDrag() {
 
 function bindPlaylistGrid(grid) {
   if (!grid) return;
+  const activate = (action) => {
+    const name = action.dataset.playlistName;
+    const kind = action.dataset.playlistAction;
+    if (!name) return;
+    if (kind === 'edit') {
+      editPlaylistByName(name);
+      return;
+    }
+    const list = playlistTracksInOrder(name);
+    if (!list.length) { showToast('В подборке пока нет треков'); return; }
+    playCollection(list, kind === 'shuffle');
+    showToast(kind === 'shuffle' ? `Перемешиваю «${name}»` : `Играет «${name}»`);
+  };
   grid.addEventListener('click', (event) => {
     if (suppressPlaylistClick) { event.preventDefault(); return; }
+    const action = event.target.closest('[data-playlist-action]');
+    if (action) {
+      event.preventDefault();
+      event.stopPropagation();
+      activate(action);
+      return;
+    }
     const tile = event.target.closest('[data-open-playlist]');
     if (tile) openPlaylist(tile.dataset.openPlaylist);
   });
+  grid.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    if (event.target.closest('[data-playlist-action]')) return;
+    const tile = event.target.closest('[data-open-playlist]');
+    if (!tile) return;
+    event.preventDefault();
+    openPlaylist(tile.dataset.openPlaylist);
+  });
   grid.addEventListener('dragstart', (event) => {
+    if (event.target.closest?.('[data-playlist-action]')) { event.preventDefault(); return; }
     const tile = event.target.closest?.('.playlist-tile');
     if (!tile || !grid.contains(tile)) return;
     playlistDrag = { grid, tile };
@@ -3259,7 +3445,50 @@ $('#search-input').addEventListener('input', (event) => {
   state.searchAll = atHomeRoot && Boolean(state.search.trim());
   render();
 });
-$('#sort-select').addEventListener('change', (event) => { state.sort = event.target.value; localStorage.setItem('sortMode', state.sort); renderTracks(); });
+$('#sort-select')?.addEventListener('click', (event) => {
+  const menu = $('#sort-select-menu');
+  const button = $('#sort-select-button');
+  if (!menu || !button) return;
+  const option = event.target.closest('[data-sort-value]');
+  if (option) {
+    const value = option.dataset.sortValue;
+    if (state.playlist) {
+      state.playlistSort = value;
+      localStorage.setItem('playlistSortMode', value);
+    } else {
+      state.sort = value;
+      localStorage.setItem('sortMode', value);
+    }
+    menu.hidden = true;
+    button.setAttribute('aria-expanded', 'false');
+    renderSortControl();
+    renderTracks();
+    return;
+  }
+  if (event.target.closest('#sort-select-button') || event.target === event.currentTarget) {
+    const open = menu.hidden;
+    menu.hidden = !open;
+    button.setAttribute('aria-expanded', open ? 'true' : 'false');
+  }
+});
+document.addEventListener('click', (event) => {
+  const menu = $('#sort-select-menu');
+  const button = $('#sort-select-button');
+  if (!menu || menu.hidden) return;
+  if (event.target.closest('#sort-select')) return;
+  menu.hidden = true;
+  button?.setAttribute('aria-expanded', 'false');
+});
+document.addEventListener('keydown', (event) => {
+  if (event.key !== 'Escape') return;
+  const menu = $('#sort-select-menu');
+  const button = $('#sort-select-button');
+  if (menu && !menu.hidden) {
+    menu.hidden = true;
+    button?.setAttribute('aria-expanded', 'false');
+    button?.focus();
+  }
+});
 $('#clear-search').addEventListener('click', () => {
   $('#search-input').value = '';
   state.search = '';
@@ -3278,7 +3507,6 @@ $('#toggle-play').addEventListener('click', () => {
 });
 $('#previous-track').addEventListener('click', () => nextTrack(-1));
 $('#next-track').addEventListener('click', () => nextTrack(1));
-$('#clear-queue').addEventListener('click', () => { state.queue = []; renderQueue(); });
 $('#refresh-library').addEventListener('click', () => loadLibrary());
 $('#choose-folder').addEventListener('click', async () => { const folder = await window.musicAPI.chooseFolder(); if (folder) loadLibrary(folder); });
 
@@ -3604,7 +3832,6 @@ function showToast(text) {
   toastTimer = setTimeout(() => { toast.hidden = true; }, 4200);
 }
 
-$('#theme-toggle').addEventListener('click', toggleTheme);
 $('#toast-close')?.addEventListener('click', () => { $('#toast').hidden = true; });
 $('#normalize-toggle')?.addEventListener('click', () => {
   state.normalize = !state.normalize;
@@ -3613,7 +3840,7 @@ $('#normalize-toggle')?.addEventListener('click', () => {
   if (state.current) applyGain(state.current);
 });
 document.addEventListener('keydown', (event) => {
-  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') { event.preventDefault(); $('#search-input').focus(); }
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'f') { event.preventDefault(); $('#search-input').focus(); }
   if ((event.ctrlKey || event.metaKey) && event.key === 'ArrowRight') { event.preventDefault(); nextTrack(1); }
   if ((event.ctrlKey || event.metaKey) && event.key === 'ArrowLeft') { event.preventDefault(); nextTrack(-1); }
   if (event.code === 'Space' && event.target.tagName !== 'INPUT') { event.preventDefault(); $('#toggle-play').click(); }
@@ -5156,8 +5383,7 @@ async function forgetVkPlaylist(name) {
   showToast(`Подборка «${name}» убрана из плеера`);
 }
 
-async function editCurrentPlaylist() {
-  const name = state.playlist;
+async function editPlaylistByName(name) {
   const info = name ? playlistInfo(name) : null;
   if (!info) return;
   if (!info.editable) {
@@ -5178,8 +5404,10 @@ async function editCurrentPlaylist() {
       await confirmDialog({ title: 'Не получилось', text: result?.message || 'Ошибка.', cancel: 'Закрыть', confirm: 'Ок' });
       return;
     }
-    state.playlist = null;
-    state.view = 'home';
+    if (state.playlist === name) {
+      state.playlist = null;
+      if (state.view === 'playlists') state.view = 'home';
+    }
     await loadLibrary();
     return;
   }
@@ -5190,8 +5418,13 @@ async function editCurrentPlaylist() {
     await confirmDialog({ title: 'Не получилось', text: result?.message || 'Ошибка.', cancel: 'Закрыть', confirm: 'Ок' });
     return;
   }
-  state.playlist = result.name;
+  if (state.playlist === name) state.playlist = result.name;
   await loadLibrary();
+}
+
+async function editCurrentPlaylist() {
+  const name = state.playlist;
+  if (name) await editPlaylistByName(name);
 }
 
 function bindPlaylistEvents() {
@@ -5270,4 +5503,5 @@ bindInfiniteTracks();
 bindPlaylistEvents();
 bindPlaylistMenuEvents();
 bindCoverMenuEvents();
+setCurrentArt(null, null);
 window.musicAPI.getSettings().then(({ libraryPath }) => loadLibrary(libraryPath));

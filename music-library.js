@@ -507,12 +507,16 @@ async function scanLibrary(rootDirectory, options = {}) {
     const name = String(playlist?.name || '').trim();
     if (!name || seenNames.has(name)) continue;
     seenNames.add(name);
-    // Считаем только треки, которые реально есть в библиотеке.
-    const count = (playlist.trackIds || []).filter((key) => keyCounts.has(key)).length;
+    // Считаем так же, как показывает список подборки: все треки библиотеки,
+    // чей ключ есть в составе (включая альтернативные версии с тем же ключом).
+    const memberKeys = new Set(Array.isArray(playlist.trackIds) ? playlist.trackIds : []);
+    const count = uniqueTracks.filter((track) => track.key && track.key !== '\u0000' && memberKeys.has(track.key)).length;
     playlists.push({
       name,
       count,
       collection: 'playlist',
+      // Порядок треков как в ВК: интерфейс показывает подборку в этом порядке.
+      trackIds: Array.isArray(playlist.trackIds) ? [...playlist.trackIds] : [],
       editable: playlist.editable !== false,
       // Чьи подборки и как они выглядят: без этого все подборки выглядели
       // одинаково, и человек не отличал свои от чужих.
