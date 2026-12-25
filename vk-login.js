@@ -24,7 +24,8 @@ const TOKEN_URL = `https://login.vk.ru/?act=web_token&version=1&app_id=${APP_ID}
 const PARTITION = 'persist:vk-session';
 const REFRESH_BEFORE_MS = 60_000;
 
-const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+const CHROME_MAJOR = String(process.versions.chrome || '131').split('.')[0];
+const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/' + CHROME_MAJOR + '.0.0.0 Safari/537.36';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -38,22 +39,24 @@ function getVkSession() {
 // аккаунта. Это разные вещи: в первом случае помогает новый токен, во втором —
 // только восстановление доступа на сайте ВК. Поэтому блокировку вытаскиваем
 // отдельно: `ban_info.restore_url` — готовая ссылка на форму восстановления.
-async function probeToken(token) {
+async function probeToken(token, fetchImpl = null) {
   if (!token) return { ok: false, code: 5 };
   const url = new URL('https://api.vk.com/method/audio.get');
   url.searchParams.set('count', '1');
   url.searchParams.set('access_token', token);
   url.searchParams.set('v', '5.199');
+  const viaSession = typeof fetchImpl === 'function';
+  const headers = {
+    accept: 'application/json, text/plain, */*',
+    origin: 'https://vk.com',
+    referer: 'https://vk.com/',
+  };
+  if (!viaSession) {
+    headers['user-agent'] = UA;
+    headers['accept-language'] = 'ru-RU,ru;q=0.9,en;q=0.8';
+  }
   try {
-    const response = await fetch(url, {
-      headers: {
-        'user-agent': UA,
-        accept: 'application/json, text/plain, */*',
-        'accept-language': 'ru-RU,ru;q=0.9,en;q=0.8',
-        origin: 'https://vk.com',
-        referer: 'https://vk.com/',
-      },
-    });
+    const response = await (viaSession ? fetchImpl : fetch)(url, { headers });
     const data = await response.json();
     if (data.error) {
       const ban = data.error.ban_info || null;
@@ -98,6 +101,13 @@ class VkLogin {
     this.lastBlocked = null;
     this.blockedUntil = 0;
     this.session = getVkSession();
+    // Один и тот же браузерный UA у окна входа, у session.fetch и у запросов
+    // к API: с настоящей версией Chromium из Electron, без Electron и имени
+    // приложения. Иначе ВК видит несоответствие UA и TLS/client hints.
+    try { this.session.setUserAgent(UA, 'ru-RU,ru;q=0.9,en;q=0.8'); } catch { /* старый Electron */ }
+    // Запросы через сетевой стек Chromium с куками этой сессии: выглядят так
+    // же, как запросы самой страницы ВК (TLS, HTTP/2, client hints, sec-fetch).
+    this.httpFetch = (url, options = {}) => this.session.fetch(url, { credentials: 'include', ...options });
     this.sessionPath = path.join(userDataDir || '', 'vk-session');
   }
 
@@ -176,7 +186,7 @@ class VkLogin {
         this.expiresAt = 0;
         return { ok: false, reason: result?.info || result?.type || 'unknown' };
       }
-      const probe = await probeToken(result.token);
+      const probe = await probeToken(result.token, this.httpFetch);
       if (!probe.ok) {
         this.token = null;
         this.expiresAt = 0;
@@ -211,39 +221,21 @@ class VkLogin {
     return this.refreshing;
   }
 
-  // Куки сессии → заголовок Cookie. Отдаём только домены ВК: чужие куки
-  // (Яндекс, почта и т.п.) на login.vk.ru не нужны.
-  async #vkCookieHeader() {
-    const cookies = await this.session.cookies.get({});
-    return cookies
-      .filter((cookie) => /(^|\.)vk\.(ru|com)$/.test(cookie.domain) || /(^|\.)vk-portal\.net$/.test(cookie.domain))
-      .map((cookie) => `${cookie.name}=${cookie.value}`)
-      .join('; ');
-  }
-
+  // Токен через session.fetch: куки сессии прикладываются автоматически,
+  // запрос идёт из Chromium (не из Node fetch с вручную скопированным Cookie).
   async #readTokenFromCookies() {
-    let cookie = '';
-    try {
-      cookie = await this.#vkCookieHeader();
-    } catch (error) {
-      return { type: 'cookie-error', info: String(error?.message || error) };
-    }
-    if (!cookie) return { type: 'no-cookies' };
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 15_000);
     try {
-      const response = await fetch(TOKEN_URL, {
+      const response = await this.httpFetch(TOKEN_URL, {
         signal: controller.signal,
         headers: {
-          cookie,
           accept: 'application/json, text/plain, */*',
-          'accept-language': 'ru-RU,ru;q=0.9,en;q=0.8',
           origin: 'https://vk.ru',
           referer: 'https://vk.ru/',
           'sec-fetch-site': 'same-site',
           'sec-fetch-mode': 'cors',
           'sec-fetch-dest': 'empty',
-          'user-agent': UA,
         },
       });
       if (!response.ok) return { type: 'http-error', info: `HTTP ${response.status}` };
@@ -314,8 +306,13 @@ class VkLogin {
       // запускаем; одна проверка — не больше двух запросов.
       let lastCheck = 0;
       let checking = false;
+      // Если токен не приняли (например, ВК ждёт подтверждения входа), не
+      // просим новый каждые 5 секунд: выдерживаем паузу, чтобы не выглядеть
+      // как перебор.
+      let nextAttemptAt = 0;
       const check = async () => {
         if (settled || checking) return;
+        if (Date.now() < nextAttemptAt) return;
         if (Date.now() - lastCheck < 5000) return;
         lastCheck = Date.now();
         checking = true;
@@ -333,6 +330,7 @@ class VkLogin {
             finish({ ok: false, blocked: true, restoreUrl: result.restoreUrl || null, message: result.message || null });
             if (!win.isDestroyed()) win.close();
           } else if (result.reason === 'token-rejected') {
+            nextAttemptAt = Date.now() + 20_000;
             this.onStatus({ stage: 'probe-failed', code: result.code });
           }
         } catch { /* страница ещё не готова — ждём следующий тик */ }
@@ -379,7 +377,7 @@ class VkLogin {
     const live = await this.ensureToken();
     if (live.ok) return live;
     if (fallbackToken) {
-      const probe = await probeToken(fallbackToken);
+      const probe = await probeToken(fallbackToken, this.httpFetch);
       if (probe.ok) return { ok: true, token: fallbackToken, total: probe.total, fromFile: true };
     }
     return live;

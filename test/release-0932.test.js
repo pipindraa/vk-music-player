@@ -36,17 +36,21 @@ test('ВК: аккуратные запросы без лишней нагруз
   // API получает браузерный User-Agent, а не «MoyaMuzyka/1.0», и паузы между запросами.
   assert.match(sync, /const UA = 'Mozilla\/5\.0 \(Windows NT 10\.0; Win64; x64\)/);
   assert.doesNotMatch(sync, /MoyaMuzyka\/1\.0/);
-  assert.match(sync, /API_MIN_INTERVAL_MS = 220/);
+  assert.match(sync, /API_MIN_INTERVAL_MS = 900/);
   assert.match(sync, /if \(baseUrl === API_URL\)/);
   assert.match(sync, /origin: 'https:\/\/vk\.com'/);
+  assert.match(sync, /fetchImpl/);
+  assert.match(login, /session\.fetch/);
+  assert.match(login, /this\.httpFetch/);
   assert.doesNotMatch(login, /MoyaMuzyka\/1\.0/);
   assert.match(login, /sec-fetch-site/);
   // Окно входа не дёргает web_token каждые 1.8 секунды.
   assert.match(login, /Date\.now\(\) - lastCheck < 5000/);
   assert.match(login, /setInterval\(\(\) => \{ if \(!win\.isDestroyed\(\)\) check\(\); \}, 5000\)/);
   assert.doesNotMatch(login, /\}, 1800\)/);
-  // Автосинхронизация при запуске — не чаще раза в 10 минут.
-  assert.match(main, /Date\.now\(\) - lastAt < 10 \* 60_000/);
+  // Автосинхронизация при запуске — не чаще раза в 3 часа.
+  assert.match(main, /Date\.now\(\) - lastAt < 3 \* 60 \* 60_000/);
+  assert.match(main, /runVkSync\(\{ downloadFiles: true, playlists: false \}\)/);
 });
 
 test('интерфейс 0.9.32: подборки, иконки, обложки, сортировка, скроллбары и иконка приложения', async () => {

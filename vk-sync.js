@@ -22,13 +22,25 @@ const MAX_AUDIO = 10000;
 // на диске. Иначе «990 из 994» остаётся на совести памяти о прошлых прогонах:
 // файл могли переименовать, и расхождение всплывёт только через месяц.
 const VERIFY_FILES = true;
-// Тот же браузерный User-Agent, что и у окна входа: ВК настороженно относится
-// к запросам от «неизвестного клиента» и может заморозить аккаунт. Плюс
-// небольшой интервал между запросами к api.vk.com, чтобы не долбить API пачкой.
-const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
-const API_MIN_INTERVAL_MS = 220;
+// Тот же браузерный User-Agent, что и у окна входа, причём с настоящей
+// версией Chromium из Electron: если написать «Chrome/131», а client hints и
+// TLS-отпечаток будут от Chromium 142, ВК увидит подделку. Плюс пауза с
+// разбросом между запросами к API, чтобы не долбить его пачкой.
+const CHROME_MAJOR = String(process.versions.chrome || '131').split('.')[0];
+const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/' + CHROME_MAJOR + '.0.0.0 Safari/537.36';
+const API_MIN_INTERVAL_MS = 900;
+const API_JITTER_MS = 500;
 let lastApiCallAt = 0;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Все запросы к ВК идут через сетевой стек Chromium (session.fetch из окна
+// входа), а не через Node fetch. У Node другой TLS/HTTP2-отпечаток, и ВК
+// замечает, что «браузерный» токен используется не браузером — за этим
+// следует заморозка аккаунта. Здесь только выбор реализации: в тестах —
+// обычный fetch (его подменяют заглушкой), в приложении — session.fetch.
+function pickFetch(fetchImpl) {
+  return typeof fetchImpl === 'function' ? fetchImpl : fetch;
+}
 // Имя основной папки библиотеки. Человек может выбрать папкой и её саму —
 // тогда новые файлы должны лечь рядом с музыкой, а не во вложенную копию.
 const MY_MUSIC_DIR = 'Моя музыка';
@@ -76,7 +88,7 @@ function throwIfCancelled(signal) {
   if (signal?.aborted) throw new SyncCancelledError();
 }
 
-async function fetchWithTimeout(url, options = {}, timeoutMs = REQUEST_TIMEOUT_MS, signal = null) {
+async function fetchWithTimeout(url, options = {}, timeoutMs = REQUEST_TIMEOUT_MS, signal = null, fetchImpl = null) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const onAbort = () => controller.abort();
@@ -85,7 +97,7 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = REQUEST_TIMEOUT_M
     else signal.addEventListener('abort', onAbort, { once: true });
   }
   try {
-    return await fetch(url, { ...options, signal: controller.signal });
+    return await pickFetch(fetchImpl)(url, { ...options, signal: controller.signal });
   } finally {
     clearTimeout(timer);
     if (signal) signal.removeEventListener('abort', onAbort);
@@ -107,7 +119,7 @@ async function readBody(response, signal = null) {
   });
 }
 
-async function callApi(method, params, token, baseUrl = API_URL, signal = null) {
+async function callApi(method, params, token, baseUrl = API_URL, signal = null, fetchImpl = null) {
   const url = new URL(baseUrl + method);
   for (const [key, value] of Object.entries(params || {})) {
     if (value !== undefined && value !== null) url.searchParams.set(key, String(value));
@@ -115,25 +127,30 @@ async function callApi(method, params, token, baseUrl = API_URL, signal = null) 
   url.searchParams.set('access_token', token);
   url.searchParams.set('v', API_VERSION);
   throwIfCancelled(signal);
-  // Вежливая пауза только для настоящего API (в тестах — локальный сервер).
+  // Вежливая пауза с разбросом только для настоящего API (в тестах — локальный сервер).
   if (baseUrl === API_URL) {
-    const wait = API_MIN_INTERVAL_MS - (Date.now() - lastApiCallAt);
+    const wait = API_MIN_INTERVAL_MS + Math.floor(Math.random() * API_JITTER_MS) - (Date.now() - lastApiCallAt);
     if (wait > 0) await sleep(wait);
     throwIfCancelled(signal);
     lastApiCallAt = Date.now();
   }
 
+  // Через session.fetch UA и язык уже заданы у сессии: подменять их вручную
+  // нельзя, Chromium всё равно добавит свои client hints и получится разнобой.
+  const viaSession = typeof fetchImpl === 'function';
+  const headers = {
+    accept: 'application/json, text/plain, */*',
+    origin: 'https://vk.com',
+    referer: 'https://vk.com/',
+  };
+  if (!viaSession) {
+    headers['user-agent'] = UA;
+    headers['accept-language'] = 'ru-RU,ru;q=0.9,en;q=0.8';
+  }
+
   let response;
   try {
-    response = await fetchWithTimeout(url.toString(), {
-      headers: {
-        'user-agent': UA,
-        accept: 'application/json, text/plain, */*',
-        'accept-language': 'ru-RU,ru;q=0.9,en;q=0.8',
-        origin: 'https://vk.com',
-        referer: 'https://vk.com/',
-      },
-    }, REQUEST_TIMEOUT_MS, signal);
+    response = await fetchWithTimeout(url.toString(), { headers }, REQUEST_TIMEOUT_MS, signal, fetchImpl);
   } catch (error) {
     if (signal?.aborted) throw new SyncCancelledError();
     throw new VkError(0, `Нет связи с ВК: ${error?.message || 'запрос не прошёл'}`, method);
@@ -251,13 +268,16 @@ class VkSync {
   // чтобы две разные версии одной песни не отбирали имя друг у друга.
   #nameOwners = null;
 
-  constructor({ libraryRoot, userDataDir, coverCache, onEvent, apiBase } = {}) {
+  constructor({ libraryRoot, userDataDir, coverCache, onEvent, apiBase, fetchImpl } = {}) {
     this.libraryRoot = libraryRoot;
     this.userDataDir = userDataDir;
     this.coverCache = coverCache || null;
     this.onEvent = typeof onEvent === 'function' ? onEvent : () => {};
     // Адрес API вынесен в поле, чтобы тесты могли подставить локальный сервер.
     this.apiBase = apiBase || API_URL;
+    // В приложении сюда приходит session.fetch окна входа: запросы уходят
+    // из того же Chromium-сеанса с его куки и отпечатком. В тестах — null.
+    this.fetchImpl = typeof fetchImpl === 'function' ? fetchImpl : null;
     this.statePath = path.join(userDataDir, 'vk-sync.json');
     this.state = null;
     this.running = null;
@@ -345,7 +365,7 @@ class VkSync {
       throwIfCancelled(this.signal);
       let page;
       try {
-        page = await callApi('audio.get', { count: PAGE_SIZE, offset }, token, this.apiBase, this.signal);
+        page = await callApi('audio.get', { count: PAGE_SIZE, offset }, token, this.apiBase, this.signal, this.fetchImpl);
       } catch (error) {
         if (error?.cancelled || this.signal?.aborted) throw new SyncCancelledError();
         failed = true;
@@ -378,7 +398,7 @@ class VkSync {
       throwIfCancelled(this.signal);
       const response = await callApi('audio.getPlaylists', {
         owner_id: ownerId, count: PAGE_SIZE, offset, extended: 1, fields: 'photo_200',
-      }, token, this.apiBase, this.signal);
+      }, token, this.apiBase, this.signal, this.fetchImpl);
       for (const person of Array.isArray(response?.profiles) ? response.profiles : []) {
         people.set(Number(person.id), person);
       }
@@ -471,7 +491,7 @@ class VkSync {
       if (groupIds.length) {
         const response = await callApi('groups.getById', {
           group_ids: groupIds.join(','), fields: 'photo_200',
-        }, token, this.apiBase, this.signal);
+        }, token, this.apiBase, this.signal, this.fetchImpl);
         const groups = Array.isArray(response?.groups) ? response.groups
           : Array.isArray(response) ? response : [];
         for (const group of groups) rememberGroup(group);
@@ -479,7 +499,7 @@ class VkSync {
       if (userIds.length) {
         const response = await callApi('users.get', {
           user_ids: userIds.join(','), fields: 'photo_200',
-        }, token, this.apiBase, this.signal);
+        }, token, this.apiBase, this.signal, this.fetchImpl);
         for (const person of Array.isArray(response) ? response : []) {
           if (person?.id) people.set(Number(person.id), person);
         }
@@ -507,7 +527,7 @@ class VkSync {
           access_key: playlist.access_key,
           count: PAGE_SIZE,
           offset,
-        }, token, this.apiBase, this.signal);
+        }, token, this.apiBase, this.signal, this.fetchImpl);
       } catch (error) {
         if (error?.cancelled || this.signal?.aborted) throw new SyncCancelledError();
         failed = true;
@@ -860,7 +880,8 @@ class VkSync {
     throwIfCancelled(signal);
     let response;
     try {
-      response = await fetchWithTimeout(url, { headers: { 'user-agent': UA } }, DOWNLOAD_TIMEOUT_MS, signal);
+      const headers = this.fetchImpl ? {} : { 'user-agent': UA };
+      response = await fetchWithTimeout(url, { headers }, DOWNLOAD_TIMEOUT_MS, signal, this.fetchImpl);
     } catch (error) {
       if (signal?.aborted) throw new SyncCancelledError();
       throw error;
@@ -946,7 +967,8 @@ class VkSync {
     for (const candidate of candidates) {
       try {
         throwIfCancelled(this.signal);
-        const response = await fetchWithTimeout(candidate, { headers: { 'user-agent': UA } }, REQUEST_TIMEOUT_MS * 2, this.signal);
+        const coverHeaders = this.fetchImpl ? {} : { 'user-agent': UA };
+        const response = await fetchWithTimeout(candidate, { headers: coverHeaders }, REQUEST_TIMEOUT_MS * 2, this.signal, this.fetchImpl);
         if (!response.ok) continue;
         const type = response.headers.get('content-type') || '';
         if (!/^image\//.test(type)) continue;
@@ -990,8 +1012,8 @@ class VkSync {
         this.emit({ type: 'cover', done, failed, skipped, total: prepared.length });
       }
     };
-    // Четыре параллельных запроса — достаточно быстро и не выглядит как флуд.
-    await Promise.all(Array.from({ length: 4 }, worker));
+    // Два параллельных запроса — достаточно быстро и не выглядит как флуд.
+    await Promise.all(Array.from({ length: 2 }, worker));
     return done;
   }
 
@@ -1401,6 +1423,10 @@ class VkSync {
           }
           const name = pickName(item.expected);
           const target = path.join(directory, name);
+          // Небольшая пауза между файлами: качать сотни треков без остановки —
+          // верный способ попасть под антифрод ВК. В тестах (локальный сервер)
+          // пауза не нужна.
+          if (this.apiBase === API_URL) await sleep(220 + Math.floor(Math.random() * 280));
           await this.download(item.audio.url, target);
           // Уже есть в библиотеке (чаще всего — в «Моей музыке») — оставляем
           // путь, но байты не дублируем.

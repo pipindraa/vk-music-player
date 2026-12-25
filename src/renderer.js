@@ -4216,7 +4216,7 @@ function setVkUI(patch = {}) {
       sync.disabled = state.vk.syncing || !state.vk.restoreUrl;
     } else {
       label.textContent = 'Не подключён';
-      meta.textContent = 'Добавляйте треки в «Мою музыку» ВК — плеер подхватит их сам.';
+      meta.textContent = 'Добавляйте треки в «Мою музыку» ВК — плеер подхватит их сам. Подборки обновляются кнопкой «Синхронизировать».';
       connect.title = 'Войти в ВК';
       connect.disabled = state.vk.syncing;
       sync.textContent = 'Подключить ВК';
@@ -4557,7 +4557,7 @@ function restoreVkAccess() {
 let vkRecheckAt = 0;
 async function recheckVkAccess() {
   if (!state.vk.blocked || !window.musicAPI.vkRecheck) return;
-  if (Date.now() - vkRecheckAt < 5000) return;
+  if (Date.now() - vkRecheckAt < 30_000) return;
   vkRecheckAt = Date.now();
   const result = await window.musicAPI.vkRecheck().catch(() => null);
   if (result?.state === 'ok') {

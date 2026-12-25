@@ -167,7 +167,7 @@ async function isFileTokenLive() {
   const token = await readVkToken();
   if (!token) return false;
   if (fileTokenCheck.token === token && Date.now() - fileTokenCheck.at < 60_000) return fileTokenCheck.ok;
-  const probe = await probeToken(token);
+  const probe = await probeToken(token, vkLogin?.httpFetch || null);
   fileTokenCheck = { token, at: Date.now(), ok: probe.ok };
   return probe.ok;
 }
@@ -205,6 +205,9 @@ function createSync(libraryRoot) {
     libraryRoot: root,
     userDataDir: app.getPath('userData'),
     coverCache,
+    // Все запросы к ВК идут из Chromium-сессии входа: тот же TLS/HTTP2-
+    // отпечаток и куки, что у окна ВК, а не из Node fetch.
+    fetchImpl: vkLogin?.httpFetch || null,
     onEvent: (payload) => {
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send('vk:sync-status', payload);
@@ -442,10 +445,9 @@ ipcMain.handle('settings:get', async () => {
   const fileToken = await readVkToken();
   const sessionState = vkLogin ? await vkLogin.restore() : 'empty';
   const hasSession = sessionState === 'restored';
-  // Пока сессия живая, но ВК мог закрыть доступ к музыке (блокировка аккаунта).
-  // Проверяем токен заранее, чтобы карточка не показывала «Подключён» там, где
-  // ничего не работает, и не предлагала войти заново — вход тут не поможет.
-  if (hasSession) await vkLogin.ensureToken().catch(() => null);
+  // Настройки не повод ходить в ВК: карточка показывает состояние сессии.
+  // Токен и проверка блокировки случаются только при синхронизации/входе,
+  // чтобы запуск плеера не создавал фоновый запрос к ВК.
   // Файл с токеном мог остаться от прошлой версии и уже истечь — тогда
   // «Подключён» вводил бы в заблуждение.
   const fileLive = !hasSession && fileToken ? await isFileTokenLive() : false;
@@ -1325,13 +1327,16 @@ app.whenReady().then(() => {
   setTimeout(() => {
     vkLogin.restore().then(async (state) => {
       if (state !== 'restored' || syncJob) return;
-      // Автосинхронизация — не чаще раза в 10 минут: частые полные обходы
+      // Автосинхронизация — не чаще раза в 3 часа: частые полные обходы
       // «Моей музыки» и всех подборок при каждом запуске выглядят для ВК как
       // подозрительная активность и могут привести к заморозке аккаунта.
       const recentSettings = await readSettings().catch(() => ({}));
       const lastAt = Date.parse(recentSettings.lastVkSync?.at || '');
-      if (Number.isFinite(lastAt) && Date.now() - lastAt < 10 * 60_000) return;
-      runVkSync({ downloadFiles: true }).then((result) => {
+      if (Number.isFinite(lastAt) && Date.now() - lastAt < 3 * 60 * 60_000) return;
+      // Автоматически обновляем только «Мою музыку»: это несколько запросов.
+      // Все подборки перебираются лишь по кнопке «Синхронизировать» — полный
+      // обход десятков подборок при каждом запуске ВК принимает за скрипт.
+      runVkSync({ downloadFiles: true, playlists: false }).then((result) => {
         // Перечитывать библиотеку нужно только когда на диске что-то изменилось.
         const changed = result?.state === 'ok' && (result.summary?.downloaded || result.summary?.removed);
         if (changed && mainWindow && !mainWindow.isDestroyed()) {
