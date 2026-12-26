@@ -477,15 +477,37 @@ async function scanLibrary(rootDirectory, options = {}) {
   // попадает сюда, только если он не живёт в подборке: там он и так виден.
   // «Версия» — всегда сюда: подборка показывает основной файл той же песни,
   // а второй файл иначе было бы не найти.
-  for (const track of uniqueTracks) {
-    track.inVkOrder = !hasVk || typeof track.addedOrder === 'number';
-    track.inMyMusic = track.inVkOrder;
-    const keepForPlaylist = Boolean(track.altVersion) ? false : inPlaylist(track);
-    track.notInVk = hasVk && !track.inVkOrder && !keepForPlaylist;
+  // Ключи, которые человек добавил в «Мою музыку» вручную (из чужой подборки
+  // или из «Не в ВК»). Хранятся в my-music.json и приходят сюда готовыми.
+  const manualRank = new Map();
+  for (const key of Array.isArray(options.myMusicKeys) ? options.myMusicKeys : []) {
+    if (typeof key !== 'string' || !key || key === '\u0000' || manualRank.has(key)) continue;
+    manualRank.set(key, manualRank.size);
   }
+  for (const track of uniqueTracks) {
+    const vkInOrder = !hasVk || typeof track.addedOrder === 'number';
+    const manualIndex = track.key && track.key !== '\u0000' ? manualRank.get(track.key) : undefined;
+    track.inVkOrder = vkInOrder;
+    // Ручное добавление не трогает файл и не зависит от ВК: трек просто
+    // начинает считаться частью «Моей музыки». Убирается так же — файл остаётся.
+    track.manualInMyMusic = manualIndex !== undefined;
+    // Свежедобавленные ручные треки идут в начало раздела: иначе после
+    // добавления из чужого плейлиста трек терялся бы в конце списка. В ВК
+    // такого трека нет, поэтому addedOrder у него пустой и это не конфликтует.
+    track.manualOrder = track.manualInMyMusic && !vkInOrder ? manualIndex - manualRank.size : null;
+    track.inMyMusic = vkInOrder || track.manualInMyMusic;
+    const keepForPlaylist = Boolean(track.altVersion) ? false : inPlaylist(track);
+    // Ручной трек уже в «Моей музыке», поэтому в «Не в ВК» он не дублируется.
+    track.notInVk = hasVk && !track.inMyMusic && !keepForPlaylist;
+  }
+  const orderRank = (track) => {
+    if (typeof track.manualOrder === 'number') return track.manualOrder;
+    if (typeof track.addedOrder === 'number') return track.addedOrder;
+    return Number.MAX_SAFE_INTEGER;
+  };
   const orderedUniqueTracks = [...uniqueTracks].sort((a, b) => {
-    const ao = a.addedOrder ?? Number.MAX_SAFE_INTEGER;
-    const bo = b.addedOrder ?? Number.MAX_SAFE_INTEGER;
+    const ao = orderRank(a);
+    const bo = orderRank(b);
     if (ao !== bo) return ao - bo;
     return `${a.artist} ${a.title}`.localeCompare(`${b.artist} ${b.title}`, 'ru');
   });

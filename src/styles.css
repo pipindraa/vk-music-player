@@ -1170,3 +1170,31 @@ body.year-story-open { overflow:hidden; }
 ::-webkit-scrollbar-thumb { background:linear-gradient(180deg, color-mix(in srgb, var(--muted) 62%, transparent), color-mix(in srgb, var(--muted-2) 58%, transparent)); border-radius:999px; border:3px solid transparent; background-clip:padding-box; }
 ::-webkit-scrollbar-thumb:hover { background:linear-gradient(180deg, var(--accent-2), var(--accent)); border:2px solid transparent; background-clip:padding-box; }
 ::-webkit-scrollbar-corner { background:transparent; }
+
+/* ---- Действия с играющим треком ---------------------------------------- */
+/* Две кнопки под названием трека: «В плейлист» и «В „Мою музыку“». В полном
+   окне это подписи, в маленьком — те же кнопки компактнее, чтобы панель
+   помещалась целиком. */
+.current-actions { display:flex; justify-content:center; align-items:center; gap:8px; margin:10px 0 -2px; }
+.current-actions[hidden] { display:none; }
+.current-action { display:inline-flex; align-items:center; gap:6px; padding:6px 11px; border-radius:9px; background:#ffffff0d; color:#cfd9ee; font-size:12px; font-weight:600; transition:background .14s ease, color .14s ease, transform .1s ease; }
+.current-action:hover { background:#ffffff19; color:var(--text); }
+.current-action:active { transform:scale(.97); }
+.current-action:disabled { opacity:.6; cursor:default; }
+.current-action:disabled:hover { background:#ffffff10; color:#cfd9ee; }
+.current-action svg { width:16px; height:16px; flex:none; fill:none; stroke:currentColor; stroke-width:1.9; stroke-linecap:round; stroke-linejoin:round; }
+.current-action-my.in { color:#ff9db8; }
+.current-action-my.in svg { fill:currentColor; stroke:currentColor; }
+body.mini .current-actions { gap:6px; margin:8px 0 -2px; }
+body.mini .current-action { padding:5px 9px; font-size:11px; gap:5px; }
+body.mini .current-action svg { width:14px; height:14px; }
+
+/* Сердечко в строке трека: ручное «в Мою музыку». */
+.track-actions .track-action-my.in { color:#ff9db8; }
+.track-actions .track-action-my.in svg { fill:currentColor; }
+.track-actions .track-action-my:hover { color:#fff; background:#e0457e; }
+
+/* «Моя музыка» в меню добавления: из ВК-порядка убрать нельзя. */
+.menu-row.locked { opacity:.62; cursor:default; }
+.menu-row.locked:hover { background:transparent; }
+.menu-row-my.in .menu-check { color:#ff9db8; }

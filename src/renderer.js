@@ -335,7 +335,12 @@ function visibleTracks() {
     const needle = searchKey(query);
     source = source.filter((track) => searchHaystack(track).includes(needle));
   }
-  const byAdded = (track) => (typeof track.addedOrder === 'number' ? track.addedOrder : Number.MAX_SAFE_INTEGER);
+  // Ручные треки «Моей музыки» (manualOrder, отрицательный) встают перед
+  // порядком ВК: только что добавленный трек виден сразу наверху раздела.
+  const byAdded = (track) => {
+    if (typeof track.manualOrder === 'number') return track.manualOrder;
+    return typeof track.addedOrder === 'number' ? track.addedOrder : Number.MAX_SAFE_INTEGER;
+  };
   const mode = currentSort();
   // «Как в ВК» в подборке — порядок самой подборки, а не порядок «Моей музыки».
   if (mode === 'vk' && state.playlist) {
@@ -2264,6 +2269,16 @@ function renderTracks(options = {}) {
 
 const TRACK_PAGE = 120;
 
+// Сердечко в строке трека: добавить в «Мою музыку» или убрать оттуда.
+// У треков из порядка ВК кнопки нет — они и так в «Моей музыке», а их состав
+// задаёт синхронизация. Файл при этом не копируется и не удаляется.
+function myMusicActionMarkup(track) {
+  if (!track || track.inVkOrder) return '';
+  const manual = Boolean(track.manualInMyMusic);
+  const title = manual ? 'Убрать из «Моей музыки» (файл останется)' : 'Добавить в «Мою музыку»';
+  return `<button class="track-action track-action-my ${manual ? 'in' : ''}" data-my-music="${track.id}" title="${title}" aria-label="${title}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20.3s-7.6-4.6-7.6-10.1A4.4 4.4 0 0 1 12 7.4a4.4 4.4 0 0 1 7.6 2.8c0 5.5-7.6 10.1-7.6 10.1Z"/></svg></button>`;
+}
+
 function appendTracksChunk() {
   const tracks = state.rendered;
   if (!tracks) return;
@@ -2279,6 +2294,7 @@ function appendTracksChunk() {
       <div class="track-actions">
         <button class="track-action track-action-reveal" data-reveal-track="${track.id}" title="Показать файл в проводнике" aria-label="Показать файл в проводнике"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v8.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2V7Z"/><path d="M3.5 10.5h17"/></svg></button>
         <button class="track-action track-action-delete" data-delete-track="${track.id}" title="Удалить трек (файл уедет в «Восстановленные»)" aria-label="Удалить трек"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16"/><path d="M9 7V4.8h6V7"/><path d="M6.5 7l.8 12.2a1.8 1.8 0 0 0 1.8 1.6h5.8a1.8 1.8 0 0 0 1.8-1.6L17.5 7"/><path d="M10 11v6M14 11v6"/></svg></button>
+        ${myMusicActionMarkup(track)}
         <button class="track-action track-action-add" data-add-track="${track.id}" title="Добавить в плейлист" aria-label="Добавить в плейлист"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
       </div>
     </div>`).join('');
@@ -2309,6 +2325,8 @@ function bindTrackListEvents() {
     }
     const add = event.target.closest('[data-add-track]');
     if (add) { openPlaylistMenu({ trackIds: [add.dataset.addTrack], anchor: add }); return; }
+    const myMusic = event.target.closest('[data-my-music]');
+    if (myMusic) { toggleTrackMyMusic(myMusic.dataset.myMusic); return; }
     // «Показать в проводнике» и «Удалить» стоят до общего клика по строке:
     // иначе нажатие на них запускало бы проигрывание.
     const reveal = event.target.closest('[data-reveal-track]');
@@ -2379,7 +2397,14 @@ function syncNavState() {
   });
 }
 
-function findTrack(id) { return state.library?.tracks.find((track) => track.id === id) || state.library?.uniqueTracks.find((track) => track.id === id); }
+// Ищем сначала в каноническом списке (uniqueTracks): там у трека есть свежие
+// пометки «Моя музыка»/подборки. В tracks лежат ещё и склеенные копии файлов,
+// у которых этих пометок нет, и действие молча работало бы не с тем объектом.
+function findTrack(id) {
+  return state.library?.uniqueTracks.find((track) => track.id === id)
+    || state.library?.tracks.find((track) => track.id === id)
+    || null;
+}
 
 // ---- Файл трека: показать в проводнике и удалить ---------------------------
 
@@ -2919,6 +2944,7 @@ function startTrack(track) {
   $('#current-title').textContent = track.title;
   $('#current-artist').textContent = track.artist;
   setCurrentArt(track, coverFor(track));
+  updateCurrentActions();
   $('#toggle-play').textContent = '❚❚';
   // Полный список не перерисовываем: иначе при каждом треке сбрасывалась бы
   // прокрутка и заново рисовались бы сотни строк.
@@ -2941,8 +2967,105 @@ function restoreLastTrack() {
   $('#current-title').textContent = track.title;
   $('#current-artist').textContent = track.artist;
   setCurrentArt(track, coverFor(track));
+  updateCurrentActions();
   $('#toggle-play').textContent = '▶';
   queueCoverPrefetch([track]);
+}
+
+// ---- Действия с играющим треком (панель «Сейчас играет») ------------------
+// Раньше из панели можно было только слушать: чтобы положить трек в плейлист
+// или в «Мою музыку», его приходилось искать в списке. Теперь обе кнопки тут.
+
+// Кнопка «В плейлист» открывает то же меню, что и «＋» в строке трека.
+// «В „Мою музыку“» — сердечко: у трека из ВК-порядка оно уже заполнено и
+// нажать его нельзя (состав приносит синхронизация), у остальных переключает
+// ручную пометку в my-music.json. Файл на диске не трогается.
+function updateCurrentActions() {
+  const wrap = $('#current-actions');
+  if (!wrap) return;
+  const track = state.current;
+  wrap.hidden = !track;
+  const addButton = $('#current-add-playlist');
+  if (addButton) addButton.disabled = !track;
+  const myButton = $('#current-toggle-my-music');
+  if (!myButton) return;
+  const fromVk = track?.inVkOrder === true;
+  const manual = Boolean(track?.manualInMyMusic);
+  myButton.disabled = !track || fromVk;
+  myButton.classList.toggle('in', Boolean(track) && (fromVk || manual));
+  myButton.title = !track
+    ? 'Добавить в «Мою музыку»'
+    : fromVk
+      ? 'Уже в «Моей музыке» — состав приносит синхронизация ВК'
+      : manual
+        ? 'Убрать из «Моей музыки» (файл останется)'
+        : 'Добавить в «Мою музыку»';
+  myButton.setAttribute('aria-label', myButton.title);
+  const label = myButton.querySelector('.current-action-label');
+  if (label) label.textContent = track && (fromVk || manual) ? 'В «Моей музыке»' : 'В «Мою музыку»';
+}
+
+// После пересканирования объект текущего трека мог пересоздаться: находим его
+// заново по ключу, иначе кнопки панели смотрели бы на старый состав подборок.
+function refreshCurrentTrack() {
+  if (!state.current || !state.library) return;
+  const fresh = findByRef(trackRef(state.current));
+  if (fresh) state.current = fresh;
+}
+
+// Общее переключение ручной «Моей музыки». Возвращает true, если состав
+// изменился (или трек уже в ВК-порядке и менять нечего).
+async function applyMyMusicToggle(track) {
+  if (!track) return false;
+  if (!track.key || track.key === '\u0000') {
+    showToast('У этого файла нет исполнителя и названия — в «Мою музыку» его не записать.');
+    return false;
+  }
+  if (track.inVkOrder) return true;
+  const manual = Boolean(track.manualInMyMusic);
+  const result = manual
+    ? await window.musicAPI.removeFromMyMusic([track.key]).catch((error) => ({ state: 'error', message: error.message }))
+    : await window.musicAPI.addToMyMusic([track.key]).catch((error) => ({ state: 'error', message: error.message }));
+  if (result?.state !== 'ok') {
+    showToast(result?.message || 'Не получилось изменить «Мою музыку».');
+    return false;
+  }
+  await loadLibrary({ keepModal: true, keepMenu: true });
+  return true;
+}
+
+// Клик по сердечку в строке трека.
+async function toggleTrackMyMusic(id) {
+  const track = findTrack(id);
+  if (!track) return;
+  const wasManual = Boolean(track.manualInMyMusic);
+  if (!(await applyMyMusicToggle(track))) return;
+  showToast(wasManual
+    ? `«${track.title}» убрана из «Моей музыки»`
+    : `«${track.title}» добавлена в «Мою музыку»`);
+}
+
+function bindCurrentActions() {
+  $('#current-add-playlist')?.addEventListener('click', (event) => {
+    if (!state.current) return;
+    openPlaylistMenu({ trackIds: [state.current.id], anchor: event.currentTarget });
+  });
+  $('#current-toggle-my-music')?.addEventListener('click', async (event) => {
+    const button = event.currentTarget;
+    const track = state.current;
+    if (!track) return;
+    const wasManual = Boolean(track.manualInMyMusic);
+    button.disabled = true;
+    const ok = await applyMyMusicToggle(track);
+    if (ok) {
+      showToast(wasManual
+        ? `«${track.title}» убрана из «Моей музыки»`
+        : `«${track.title}» добавлена в «Мою музыку»`);
+    }
+    // После пересканирования панель уже обновлена; повторяем на случай ошибки,
+    // чтобы кнопка не осталась навсегда выключенной.
+    updateCurrentActions();
+  });
 }
 
 // Очередь — только то, что ещё впереди. Прослушанный трек в неё не попадает:
@@ -3112,7 +3235,9 @@ async function loadLibrary(libraryPath, options = {}) {
     const settingsPath = $('#settings-library-path');
     if (settingsPath) settingsPath.textContent = libraryPathLabel;
     migrateRefs();
+    refreshCurrentTrack();
     restoreLastTrack();
+    updateCurrentActions();
     if (state.library.folderMissing) {
       // На главной пустые полки ничего не объясняют, а кнопка выбора папки
       // спрятана внизу слева. Первый запуск открываем на «Моей музыке», где
@@ -4815,6 +4940,30 @@ function onPlaylistMenuKey(event) {
   if (event.key === 'Escape') { event.stopPropagation(); closePlaylistMenu(); }
 }
 
+// Верхняя строка меню — «Моя музыка»: так один и тот же список отвечает на
+// оба вопроса «куда положить трек». Из ВК-порядка убирать нельзя (сердечко
+// заполнено), у чужого трека оно переключает ручную пометку.
+function myMusicMenuRow(track) {
+  const fromVk = track.inVkOrder === true;
+  const manual = Boolean(track.manualInMyMusic);
+  const inMy = fromVk || manual;
+  const noKey = !track.key || track.key === '\u0000';
+  const locked = fromVk || noKey;
+  const mine = uniqueTracks().filter((item) => item.inMyMusic !== false).length;
+  const title = noKey
+    ? 'У файла нет исполнителя и названия'
+    : fromVk
+      ? 'Уже в «Моей музыке» — состав приносит синхронизация ВК'
+      : manual
+        ? 'Убрать из «Моей музыки» (файл останется)'
+        : 'Добавить в «Мою музыку»';
+  return `<button class="menu-row menu-row-my ${inMy ? 'in' : ''} ${locked ? 'locked' : ''}" data-menu-my-music="1" role="menuitemcheckbox" aria-checked="${inMy ? 'true' : 'false'}" ${locked ? 'aria-disabled="true"' : ''} title="${escapeHtml(title)}">
+      <span class="menu-check">${inMy ? '♥' : '♡'}</span>
+      <span class="menu-name">Моя музыка</span>
+      <span class="menu-count">${mine}</span>
+    </button>`;
+}
+
 function renderPlaylistMenu() {
   const menu = $('#playlist-menu');
   const list = $('#playlist-menu-list');
@@ -4822,19 +4971,65 @@ function renderPlaylistMenu() {
   const track = findTrack(state.playlistMenu.trackId);
   if (!track) return;
   const editable = editablePlaylists();
+  const rows = [myMusicMenuRow(track)];
   if (!editable.length) {
-    list.innerHTML = '<div class="menu-empty">Своих плейлистов пока нет</div>';
-    return;
-  }
-  list.innerHTML = editable.map((playlist) => {
-    const member = playlistMember(playlist.name, track);
-    return `
+    rows.push('<div class="menu-empty">Своих плейлистов пока нет</div>');
+  } else {
+    rows.push(...editable.map((playlist) => {
+      const member = playlistMember(playlist.name, track);
+      return `
       <button class="menu-row ${member ? 'in' : ''}" data-menu-playlist="${escapeHtml(playlist.name)}" role="menuitemcheckbox" aria-checked="${member ? 'true' : 'false'}">
         <span class="menu-check">${member ? '✓' : ''}</span>
         <span class="menu-name">${escapeHtml(playlist.name)}</span>
         <span class="menu-count">${playlist.count}</span>
       </button>`;
-  }).join('');
+    }));
+  }
+  list.innerHTML = rows.join('');
+}
+
+// Переключение «Моей музыки» из меню: статус показываем тут же, меню не
+// закрываем — можно сразу отметить ещё и свои подборки.
+async function togglePlaylistMenuMyMusic() {
+  if (!state.playlistMenu) return;
+  const status = $('#playlist-menu-status');
+  const track = findTrack(state.playlistMenu.trackId);
+  if (!track || track.inVkOrder) return;
+  if (!track.key || track.key === '\u0000') {
+    status.className = 'menu-status error';
+    status.textContent = 'У этого файла нет исполнителя и названия — в «Мою музыку» его не записать.';
+    return;
+  }
+  const manual = Boolean(track.manualInMyMusic);
+  status.className = 'menu-status';
+  status.textContent = manual ? 'Убираю из «Моей музыки»…' : 'Добавляю в «Мою музыку»…';
+  try {
+    const result = manual
+      ? await window.musicAPI.removeFromMyMusic([track.key])
+      : await window.musicAPI.addToMyMusic([track.key]);
+    if (result?.state !== 'ok') {
+      status.className = 'menu-status error';
+      status.textContent = result?.message || 'Не получилось.';
+      return;
+    }
+    await loadLibrary({ keepModal: true, keepMenu: true });
+    if (!state.playlistMenu) return;
+    renderPlaylistMenu();
+    positionPlaylistMenu();
+    status.className = 'menu-status ok';
+    status.textContent = manual ? 'Убрано из «Моей музыки»' : 'Добавлено в «Мою музыку»';
+    window.clearTimeout(state.playlistMenu?.timer);
+    if (state.playlistMenu) {
+      state.playlistMenu.timer = window.setTimeout(() => {
+        if (!state.playlistMenu) return;
+        status.textContent = '';
+        status.className = 'menu-status';
+      }, 1800);
+    }
+  } catch (error) {
+    status.className = 'menu-status error';
+    status.textContent = error.message;
+  }
 }
 
 async function togglePlaylistMembership(name) {
@@ -4884,6 +5079,8 @@ function bindPlaylistMenuEvents() {
   const menu = $('#playlist-menu');
   if (!menu) return;
   $('#playlist-menu-list')?.addEventListener('click', (event) => {
+    const myRow = event.target.closest('[data-menu-my-music]');
+    if (myRow) { togglePlaylistMenuMyMusic(); return; }
     const row = event.target.closest('[data-menu-playlist]');
     if (row) togglePlaylistMembership(row.dataset.menuPlaylist);
   });
@@ -5509,6 +5706,7 @@ bindTrackListEvents();
 bindInfiniteTracks();
 bindPlaylistEvents();
 bindPlaylistMenuEvents();
+bindCurrentActions();
 bindCoverMenuEvents();
 setCurrentArt(null, null);
 window.musicAPI.getSettings().then(({ libraryPath }) => loadLibrary(libraryPath));

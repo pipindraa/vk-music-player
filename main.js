@@ -15,6 +15,7 @@ const { PlaylistStore, PlaylistError } = require('./playlists');
 const { dedupeLibrary } = require('./dedupe');
 const { removeTrackFile } = require('./track-actions');
 const { rememberDeletion } = require('./deletions');
+const { loadMyMusic, addMyMusicKeys, removeMyMusicKeys } = require('./my-music');
 const { migratePlaylistFolders } = require('./library-migration');
 
 // Путь по умолчанию пуст: библиотека появляется, только когда человек сам
@@ -524,10 +525,14 @@ async function scanLibrarySafe(libraryPath, playlists) {
   if (!libraryPath) return emptyLibrary('', playlists);
   await migrateOldFolders(libraryPath);
   try {
+    // Треки, которые человек сам добавил в «Мою музыку» (например, из чужого
+    // плейлиста): список лежит в userData и не зависит от входа в ВК.
+    const manual = await loadMyMusic(app.getPath('userData'));
     return await scanLibrary(libraryPath, {
       // Порядок из синхронизации главнее дампа: он снят с живого ВК.
       // Файл локальный, поэтому подключаем его всегда — без входа в ВК он тоже нужен.
       orderPaths: [path.join(app.getPath('userData'), 'vk-order.json')],
+      myMusicKeys: manual.keys,
       playlists,
     });
   } catch (error) {
@@ -1100,6 +1105,28 @@ ipcMain.handle('playlists:remove-track', async (_event, name, keys) => {
     return { state: 'ok', ...result };
   } catch (error) {
     return playlistFailure(error);
+  }
+});
+
+// Ручное «в Мою музыку»: запоминаем ключи песен в userData. Файлы на диске не
+// копируются и не трогаются — меняется только состав раздела.
+ipcMain.handle('my-music:add', async (_event, keys) => {
+  try {
+    const result = await addMyMusicKeys(app.getPath('userData'), keys);
+    if (result.changed) libraryScanCache = { at: 0, path: '', library: null };
+    return { state: 'ok', ...result };
+  } catch (error) {
+    return { state: 'error', message: error?.message || String(error) };
+  }
+});
+
+ipcMain.handle('my-music:remove', async (_event, keys) => {
+  try {
+    const result = await removeMyMusicKeys(app.getPath('userData'), keys);
+    if (result.changed) libraryScanCache = { at: 0, path: '', library: null };
+    return { state: 'ok', ...result };
+  } catch (error) {
+    return { state: 'error', message: error?.message || String(error) };
   }
 });
 

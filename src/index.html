@@ -241,6 +241,10 @@
       <div class="now-playing-heading"><span>Сейчас играет</span><button class="mini-toggle" id="mini-toggle" title="Маленький плеер" aria-label="Маленький плеер"><svg class="mini-toggle-shrink" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4v6h6"/><path d="M20 4l-6 6"/><path d="M10 20v-6H4"/><path d="M4 20l6-6"/></svg><svg class="mini-toggle-expand" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4h5v5"/><path d="M20 4l-6 6"/><path d="M9 20H4v-5"/><path d="M4 20l6-6"/></svg></button></div>
       <div class="current-art" id="current-art"><span>♫</span><button class="art-edit current-edit" id="current-art-edit" title="Сменить обложку" hidden>✎</button></div>
       <div class="current-info"><strong id="current-title">Ничего не играет</strong><span id="current-artist">Выберите трек в списке</span></div>
+      <div class="current-actions" id="current-actions" hidden>
+        <button class="current-action" id="current-add-playlist" type="button" title="Добавить в плейлист" aria-label="Добавить в плейлист"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h11"/><path d="M4 12h11"/><path d="M4 18h7"/><path d="M17.5 13v7"/><path d="M14 16.5h7"/></svg><span>В плейлист</span></button>
+        <button class="current-action current-action-my" id="current-toggle-my-music" type="button" title="Добавить в «Мою музыку»" aria-label="Добавить в «Мою музыку»"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20.3s-7.6-4.6-7.6-10.1A4.4 4.4 0 0 1 12 7.4a4.4 4.4 0 0 1 7.6 2.8c0 5.5-7.6 10.1-7.6 10.1Z"/></svg><span class="current-action-label">В «Мою музыку»</span></button>
+      </div>
       <div class="player-controls">
         <button class="player-button shuffle-button" id="shuffle-toggle" title="Перемешать треки">⤨</button>
         <button class="player-button" id="previous-track" title="Предыдущий (Ctrl+←)">⏮</button>

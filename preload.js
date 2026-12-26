@@ -30,6 +30,8 @@ contextBridge.exposeInMainWorld('musicAPI', {
   pickAudioFiles: () => ipcRenderer.invoke('playlists:pick-files'),
   addFilesToPlaylist: (name, filePaths) => ipcRenderer.invoke('playlists:add-files', name, filePaths),
   removeFromPlaylist: (name, keys) => ipcRenderer.invoke('playlists:remove-track', name, keys),
+  addToMyMusic: (keys) => ipcRenderer.invoke('my-music:add', keys),
+  removeFromMyMusic: (keys) => ipcRenderer.invoke('my-music:remove', keys),
   checkForUpdates: () => ipcRenderer.invoke('update:check'),
   downloadUpdate: () => ipcRenderer.invoke('update:download'),
   installUpdate: () => ipcRenderer.invoke('update:install'),
