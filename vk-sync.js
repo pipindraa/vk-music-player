@@ -12,8 +12,11 @@ const { stripJunk, partKey, cleanTitle, songKey } = require('./clean-names');
 const { loadDeletions, activeKeys } = require('./deletions');
 const { deletedBackupDir } = require('./track-actions');
 
-const API_VERSION = '5.199';
-const API_URL = 'https://api.vk.com/method/';
+// Веб-эндпоинт музыкального сайта ВК (web.api.vk.ru, версия 5.289, client_id
+// сайта) вместо api.vk.com/method/audio.get: обычный API ВК считает
+// «сторонним клиентом» и замораживает за него аккаунты. Тот же протокол
+// используют VK X и сам сайт vk.ru.
+const API_VERSION = '5.289';
 const REQUEST_TIMEOUT_MS = 20000;
 const DOWNLOAD_TIMEOUT_MS = 120000;
 const PAGE_SIZE = 200;
@@ -119,16 +122,34 @@ async function readBody(response, signal = null) {
   });
 }
 
+// Веб-эндпоинт музыкального сайта ВК: именно им пользуется сам сайт vk.ru.
+// Обычный api.vk.com/method/audio.get считается «сторонним клиентом» и ВК
+// замораживает за него аккаунты. Сайт шлёт POST на web.api.vk.ru с версией
+// 5.289 и client_id веб-клиента; этот же протокол используют VK X и другие
+// живые клиенты. Тесты по-прежнему подменяют baseUrl и идут через callApi.
+const WEB_API_URL = 'https://web.api.vk.ru/method/';
+const API_URL = WEB_API_URL;
+
 async function callApi(method, params, token, baseUrl = API_URL, signal = null, fetchImpl = null) {
-  const url = new URL(baseUrl + method);
-  for (const [key, value] of Object.entries(params || {})) {
+  const base = baseUrl || API_URL;
+  const isWebApi = base === WEB_API_URL;
+  const url = new URL(base + method);
+  const fields = { ...(params || {}) };
+  for (const [key, value] of Object.entries(fields)) {
     if (value !== undefined && value !== null) url.searchParams.set(key, String(value));
   }
   url.searchParams.set('access_token', token);
-  url.searchParams.set('v', API_VERSION);
+  if (isWebApi) {
+    // Как сам сайт ВК: GET на web.api.vk.ru с версией 5.289 и client_id веб-клиента.
+    url.searchParams.set('v', '5.289');
+    url.searchParams.set('client_id', '6287487');
+    url.searchParams.set('lang', 'ru');
+  } else {
+    url.searchParams.set('v', API_VERSION);
+  }
   throwIfCancelled(signal);
   // Вежливая пауза с разбросом только для настоящего API (в тестах — локальный сервер).
-  if (baseUrl === API_URL) {
+  if (isWebApi) {
     const wait = API_MIN_INTERVAL_MS + Math.floor(Math.random() * API_JITTER_MS) - (Date.now() - lastApiCallAt);
     if (wait > 0) await sleep(wait);
     throwIfCancelled(signal);
@@ -149,8 +170,9 @@ async function callApi(method, params, token, baseUrl = API_URL, signal = null, 
   }
 
   let response;
+  const options = { headers };
   try {
-    response = await fetchWithTimeout(url.toString(), { headers }, REQUEST_TIMEOUT_MS, signal, fetchImpl);
+    response = await fetchWithTimeout(url.toString(), options, REQUEST_TIMEOUT_MS, signal, fetchImpl);
   } catch (error) {
     if (signal?.aborted) throw new SyncCancelledError();
     throw new VkError(0, `Нет связи с ВК: ${error?.message || 'запрос не прошёл'}`, method);
@@ -880,7 +902,11 @@ class VkSync {
     throwIfCancelled(signal);
     let response;
     try {
-      const headers = this.fetchImpl ? {} : { 'user-agent': UA };
+      // Тот же Referer, что у сайта ВК: ссылки на файлы ВК привязаны к сессии
+      // и IP, а запрос «из ниоткуда» выглядит подозрительно.
+      const headers = this.fetchImpl
+        ? { referer: 'https://vk.com/', origin: 'https://vk.com' }
+        : { 'user-agent': UA, referer: 'https://vk.com/' };
       response = await fetchWithTimeout(url, { headers }, DOWNLOAD_TIMEOUT_MS, signal, this.fetchImpl);
     } catch (error) {
       if (signal?.aborted) throw new SyncCancelledError();
@@ -967,7 +993,9 @@ class VkSync {
     for (const candidate of candidates) {
       try {
         throwIfCancelled(this.signal);
-        const coverHeaders = this.fetchImpl ? {} : { 'user-agent': UA };
+        const coverHeaders = this.fetchImpl
+          ? { referer: 'https://vk.com/' }
+          : { 'user-agent': UA, referer: 'https://vk.com/' };
         const response = await fetchWithTimeout(candidate, { headers: coverHeaders }, REQUEST_TIMEOUT_MS * 2, this.signal, this.fetchImpl);
         if (!response.ok) continue;
         const type = response.headers.get('content-type') || '';

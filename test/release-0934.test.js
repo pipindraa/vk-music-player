@@ -17,8 +17,8 @@ test('ВК 0.9.34: запросы идут через Chromium-сессию вх
   assert.match(sync, /function pickFetch\(fetchImpl\)/);
   assert.match(sync, /constructor\(\{ libraryRoot, userDataDir, coverCache, onEvent, apiBase, fetchImpl \}/);
   assert.match(sync, /async function callApi\(method, params, token, baseUrl = API_URL, signal = null, fetchImpl = null\)/);
-  assert.match(sync, /await fetchWithTimeout\(url\.toString\(\), \{ headers \}, REQUEST_TIMEOUT_MS, signal, fetchImpl\)/);
-  assert.match(sync, /const headers = this\.fetchImpl \? \{\} : \{ 'user-agent': UA \}/);
+  assert.match(sync, /await fetchWithTimeout\(url\.toString\(\), options, REQUEST_TIMEOUT_MS, signal, fetchImpl\)/);
+  assert.match(sync, /const headers = this\.fetchImpl\s*\n?\s*\? \{ referer: 'https:\/\/vk\.com\/', origin: 'https:\/\/vk\.com' \}/);
   assert.match(sync, /await fetchWithTimeout\(url, \{ headers \}, DOWNLOAD_TIMEOUT_MS, signal, this\.fetchImpl\)/);
 
   // Вход: UA с настоящей версией Chromium и общий session.fetch без ручного Cookie.

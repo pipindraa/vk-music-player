@@ -41,10 +41,12 @@ function getVkSession() {
 // отдельно: `ban_info.restore_url` — готовая ссылка на форму восстановления.
 async function probeToken(token, fetchImpl = null) {
   if (!token) return { ok: false, code: 5 };
-  const url = new URL('https://api.vk.com/method/audio.get');
+  const url = new URL('https://web.api.vk.ru/method/audio.get');
   url.searchParams.set('count', '1');
   url.searchParams.set('access_token', token);
-  url.searchParams.set('v', '5.199');
+  url.searchParams.set('v', '5.289');
+  url.searchParams.set('client_id', '6287487');
+  url.searchParams.set('lang', 'ru');
   const viaSession = typeof fetchImpl === 'function';
   const headers = {
     accept: 'application/json, text/plain, */*',

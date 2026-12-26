@@ -37,10 +37,11 @@ test('ВК: аккуратные запросы без лишней нагруз
   assert.match(sync, /const UA = 'Mozilla\/5\.0 \(Windows NT 10\.0; Win64; x64\)/);
   assert.doesNotMatch(sync, /MoyaMuzyka\/1\.0/);
   assert.match(sync, /API_MIN_INTERVAL_MS = 900/);
-  assert.match(sync, /if \(baseUrl === API_URL\)/);
-  assert.match(sync, /origin: 'https:\/\/vk\.com'/);
-  assert.match(sync, /fetchImpl/);
-  assert.match(login, /session\.fetch/);
+  assert.match(sync, /if \(isWebApi\)/);
+  assert.match(sync, /WEB_API_URL = 'https:\/\/web\.api\.vk\.ru\/method\/'/);
+  assert.match(sync, /url\.searchParams\.set\('client_id', '6287487'\)/);
+  assert.match(sync, /url\.searchParams\.set\('v', '5\.289'\)/);
+  assert.match(sync, /await fetchWithTimeout\(url\.toString\(\), options, REQUEST_TIMEOUT_MS, signal, fetchImpl\)/);
   assert.match(login, /this\.httpFetch/);
   assert.doesNotMatch(login, /MoyaMuzyka\/1\.0/);
   assert.match(login, /sec-fetch-site/);
