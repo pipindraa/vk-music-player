@@ -9,6 +9,7 @@ const { scanLibrary, parseFilename } = require('./music-library');
 const { songKey } = require('./clean-names');
 const { VkSync } = require('./vk-sync');
 const { VkLogin, probeToken } = require('./vk-login');
+const { VkAndroidLogin, probeAndroidToken, ANDROID_UA } = require('./vk-android');
 const { CoverCache } = require('./covers');
 const { LoudnessStore } = require('./loudness-store');
 const { PlaylistStore, PlaylistError } = require('./playlists');
@@ -41,6 +42,9 @@ let syncJob = null;
 let syncAbort = null;
 // Вход ВК: окно VK ID + сессия в отдельной партиции куки.
 let vkLogin = null;
+// Вход как в официальном Android-приложении (логин + пароль): даёт «родной»
+// токен, который ВК не принимает за сторонний клиент.
+let vkAndroid = null;
 
 autoUpdater.autoDownload = false;
 autoUpdater.autoInstallOnAppQuit = true;
@@ -137,8 +141,34 @@ async function readVkToken() {
   }
 }
 
-// Токен для запросов: сначала живая сессия ВК, потом файл.
+// Токен для запросов: сначала вход через официальное Android-приложение, потом
+// живая сессия сайта, потом файл.
+//
+// Android-вход — основной: ВК выдаёт токен как настоящему приложению и не
+// замораживает музыку. Сессия сайта осталась запасной, чтобы после обновления
+// старый вход не пропал.
 async function resolveVkToken({ force = false } = {}) {
+  if (vkAndroid?.hasToken()) {
+    const native = await vkAndroid.ensureToken({ force });
+    if (native.ok) {
+      return {
+        token: native.token,
+        source: 'android',
+        userId: native.userId || null,
+        deviceId: native.deviceId || null,
+      };
+    }
+    if (native.blocked) {
+      return {
+        token: '',
+        source: 'android-blocked',
+        userId: vkAndroid.state?.userId || null,
+        blocked: true,
+        restoreUrl: native.restoreUrl || null,
+        message: native.message || null,
+      };
+    }
+  }
   if (vkLogin) {
     const live = await vkLogin.ensureToken({ force });
     if (live.ok) return { token: live.token, source: 'session', userId: vkLogin.userId || live.userId || null };
@@ -202,13 +232,17 @@ function normalizeLibraryRoot(root) {
 
 function createSync(libraryRoot) {
   const root = normalizeLibraryRoot(libraryRoot);
+  // Если вход выполнен через официальное Android-приложение — запросы идут
+  // его протоколом (api.vk.ru, v=8.154, device_id), иначе — веб-сессией.
+  const native = vkAndroid?.hasToken() ? vkAndroid : null;
   vkSync = new VkSync({
     libraryRoot: root,
     userDataDir: app.getPath('userData'),
     coverCache,
-    // Все запросы к ВК идут из Chromium-сессии входа: тот же TLS/HTTP2-
+    // Все запросы к ВК идут через Chromium-сессию входа: тот же TLS/HTTP2-
     // отпечаток и куки, что у окна ВК, а не из Node fetch.
-    fetchImpl: vkLogin?.httpFetch || null,
+    fetchImpl: native ? null : (vkLogin?.httpFetch || null),
+    androidDeviceId: native?.deviceId || null,
     onEvent: (payload) => {
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send('vk:sync-status', payload);
@@ -321,14 +355,23 @@ async function runVkSync(rawOptions = {}) {
       } catch (error) {
         // Остановка во время получения токена — не повод повторять запрос.
         if (signal.aborted) throw error;
-        // Токен сессии мог истечь между запуском и запросом: обновляем и пробуем
+        // Токен входа мог истечь между запуском и запросом: обновляем и пробуем
         // ещё раз один раз — пользователю не нужно ничего делать. Блокировку не
         // повторяем: свежий токен того же аккаунта получит тот же отказ.
-        if (error?.blocked || error?.code !== 5 || resolved.source !== 'session') throw error;
-        const fresh = await vkLogin.ensureToken({ force: true });
-        if (!fresh.ok) throw error;
-        token = fresh.token;
-        summary = await sync.run(token, { ...syncOptions, ownerId: fresh.userId || ownerId });
+        if (error?.blocked || error?.code !== 5) throw error;
+        if (resolved.source === 'android') {
+          const fresh = await vkAndroid.ensureToken({ force: true });
+          if (!fresh.ok) throw error;
+          token = fresh.token;
+          summary = await sync.run(token, { ...syncOptions, ownerId });
+        } else if (resolved.source === 'session') {
+          const fresh = await vkLogin.ensureToken({ force: true });
+          if (!fresh.ok) throw error;
+          token = fresh.token;
+          summary = await sync.run(token, { ...syncOptions, ownerId: fresh.userId || ownerId });
+        } else {
+          throw error;
+        }
       }
       // Подборки ВК теперь не копия папок, а состав в базе плеера.
       try {
@@ -453,15 +496,21 @@ ipcMain.handle('settings:get', async () => {
   // «Подключён» вводил бы в заблуждение.
   const fileLive = !hasSession && fileToken ? await isFileTokenLive() : false;
   const github = await readGithubToken();
+  // Вход через официальное Android-приложение: он главнее сессии сайта.
+  const android = vkAndroid && vkAndroid.hasToken() ? vkAndroid : null;
+  const androidBlocked = Boolean(android && vkAndroid.lastProbe && !vkAndroid.lastProbe.ok && vkAndroid.lastProbe.blocked);
   return {
     libraryPath: settings.libraryPath || DEFAULT_LIBRARY,
     vk: {
       hasSession,
-      hasToken: hasSession || fileLive,
-      tokenHint: fileLive ? maskToken(fileToken) : '',
+      hasAndroid: Boolean(android),
+      androidHint: android?.state?.loginHint || '',
+      // Вход через приложение — тоже вход, даже если сессии сайта нет.
+      hasToken: Boolean(android) || hasSession || fileLive,
+      tokenHint: android ? (android.state.loginHint ? `приложение ВК · ${android.state.loginHint}` : 'приложение ВК') : (fileLive ? maskToken(fileToken) : ''),
       // Сессия живая, но ВК не пускает к музыке: это не «не подключён».
-      blocked: Boolean(hasSession && vkLogin?.lastProbe?.blocked),
-      restoreUrl: vkLogin?.lastProbe?.restoreUrl || null,
+      blocked: androidBlocked || Boolean(!android && hasSession && vkLogin?.lastProbe?.blocked),
+      restoreUrl: (androidBlocked ? vkAndroid.lastProbe.restoreUrl : vkLogin?.lastProbe?.restoreUrl) || null,
       lastSync: settings.lastVkSync || null,
     },
     updates: {
@@ -588,8 +637,52 @@ ipcMain.handle('vk:login-cancel', () => {
 
 ipcMain.handle('vk:logout', async () => {
   if (vkLogin) await vkLogin.clear();
+  if (vkAndroid) await vkAndroid.clear();
   await saveVkToken('');
   return { state: 'ok' };
+});
+
+// Вход как в официальном Android-приложении ВК: логин + пароль (или код 2FA,
+// или капча на следующем шаге). Пароль не сохраняется — только токен и
+// постоянный device_id в vk-android.json.
+ipcMain.handle('vk:android-login', async (_event, payload = {}) => {
+  if (!vkAndroid) return { state: 'error', message: 'Вход ВК недоступен.' };
+  try {
+    const result = await vkAndroid.login(payload || {});
+    // Вход через приложение отменяет старую веб-сессию: токены разных
+    // клиентов одновременно ни к чему и только путают выбор источника.
+    if (result?.state === 'ok' && vkLogin) await vkLogin.clear().catch(() => {});
+    if (result?.state === 'ok') await saveVkToken('');
+    return result;
+  } catch (error) {
+    return { state: 'error', kind: 'network', message: error?.message || String(error) };
+  }
+});
+
+ipcMain.handle('vk:android-state', async () => {
+  if (!vkAndroid) return { hasToken: false };
+  return {
+    hasToken: vkAndroid.hasToken(),
+    loginHint: vkAndroid.state?.loginHint || '',
+    userId: vkAndroid.state?.userId || null,
+    deviceId: vkAndroid.deviceId || null,
+  };
+});
+
+// Картинка капчи для входа через приложение. ВК отдаёт её по captcha_img в
+// ответе; если её нет — запрашиваем отдельно, как это делает официальный клиент.
+ipcMain.handle('vk:android-captcha', async (_event, sid) => {
+  if (!sid) return { state: 'error', message: 'Нет идентификатора капчи.' };
+  try {
+    const url = `https://api.vk.ru/captcha.php?s=1&sid=${encodeURIComponent(sid)}`;
+    const response = await fetch(url, { headers: { 'user-agent': ANDROID_UA } });
+    if (!response.ok) return { state: 'error', message: `ВК ответил ${response.status}.` };
+    const type = response.headers.get('content-type') || 'image/jpeg';
+    const buffer = Buffer.from(await response.arrayBuffer());
+    return { state: 'ok', sid, img: `data:${type.split(';')[0]};base64,${buffer.toString('base64')}` };
+  } catch (error) {
+    return { state: 'error', message: error?.message || String(error) };
+  }
 });
 
 ipcMain.handle('vk:token-set', async (_event, token) => {
@@ -1293,6 +1386,18 @@ ipcMain.handle('vk:restore-access', async (_event, url) => {
 // аккаунт, а плеер должен заметить это сам, без перезапуска.
 ipcMain.handle('vk:recheck', async () => {
   if (!vkLogin) return { state: 'error', message: 'Вход ВК недоступен.' };
+  // Сначала официальный вход: если он активен, проверяем именно его.
+  if (vkAndroid?.hasToken()) {
+    const native = await vkAndroid.ensureToken({ force: true });
+    if (native.ok) {
+      return { state: 'ok', hasToken: true, hasSession: true, hasAndroid: true, total: native.total };
+    }
+    return {
+      state: native.blocked ? 'blocked' : 'no-token',
+      blocked: Boolean(native.blocked),
+      restoreUrl: native.restoreUrl || null,
+    };
+  }
   const live = await vkLogin.ensureToken({ force: true });
   if (live.ok) {
     return {
@@ -1327,6 +1432,15 @@ app.whenReady().then(() => {
       }
     },
   });
+  vkAndroid = new VkAndroidLogin({
+    userDataDir: app.getPath('userData'),
+    onStatus: (payload) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('vk:login-status', payload);
+      }
+    },
+  });
+  vkAndroid.init().catch(() => {});
 
   protocol.handle('cover', (request) => {
     const url = new URL(request.url);
@@ -1352,25 +1466,25 @@ app.whenReady().then(() => {
   // Автосинхронизация при запуске: только если вход в ВК уже выполнен.
   // Токен не берём из файла — он живёт 15 минут, а сессия ВК живёт до выхода.
   setTimeout(() => {
-    vkLogin.restore().then(async (state) => {
-      if (state !== 'restored' || syncJob) return;
-      // Автосинхронизация — не чаще раза в 3 часа: частые полные обходы
-      // «Моей музыки» и всех подборок при каждом запуске выглядят для ВК как
-      // подозрительная активность и могут привести к заморозке аккаунта.
+    const startAutoSync = async () => {
+      // Автосинхронизация при входе через официальное приложение (основной
+      // путь) или через живую сессию сайта (запасной):
+      // не чаще раза в 3 часа, иначе ВК решит, что это скрипт.
+      const state = await vkLogin.restore().catch(() => 'empty');
+      if ((!vkAndroid || !vkAndroid.hasToken()) && state !== 'restored') return;
+      if (syncJob) return;
       const recentSettings = await readSettings().catch(() => ({}));
       const lastAt = Date.parse(recentSettings.lastVkSync?.at || '');
       if (Number.isFinite(lastAt) && Date.now() - lastAt < 3 * 60 * 60_000) return;
       // Автоматически обновляем только «Мою музыку»: это несколько запросов.
-      // Все подборки перебираются лишь по кнопке «Синхронизировать» — полный
-      // обход десятков подборок при каждом запуске ВК принимает за скрипт.
-      runVkSync({ downloadFiles: true, playlists: false }).then((result) => {
-        // Перечитывать библиотеку нужно только когда на диске что-то изменилось.
-        const changed = result?.state === 'ok' && (result.summary?.downloaded || result.summary?.removed);
-        if (changed && mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents.send('vk:library-changed', result.summary);
-        }
-      }).catch(() => {});
-    }).catch(() => {});
+      // Все подборки перебираются лишь по кнопке «Синхронизировать».
+      const result = await runVkSync({ downloadFiles: true, playlists: false }).catch(() => null);
+      const changed = result?.state === 'ok' && (result.summary?.downloaded || result.summary?.removed);
+      if (changed && mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('vk:library-changed', result.summary);
+      }
+    };
+    startAutoSync().catch(() => {});
   }, 2500);
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();

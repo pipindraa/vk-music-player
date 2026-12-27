@@ -11,6 +11,7 @@ const { audioFilesIn, relink, sha256 } = require('./dedupe');
 const { stripJunk, partKey, cleanTitle, songKey } = require('./clean-names');
 const { loadDeletions, activeKeys } = require('./deletions');
 const { deletedBackupDir } = require('./track-actions');
+const { ANDROID_API_URL, ANDROID_API_VERSION, ANDROID_HEADERS, ANDROID_UA } = require('./vk-android');
 
 // Веб-эндпоинт музыкального сайта ВК (web.api.vk.ru, версия 5.289, client_id
 // сайта) вместо api.vk.com/method/audio.get: обычный API ВК считает
@@ -122,6 +123,45 @@ async function readBody(response, signal = null) {
   });
 }
 
+// Запрос от имени официального Android-приложения ВК: POST формой, версия
+// 8.154, андроидные заголовки, device_id. Идёт через обычный fetch (как само
+// Android-приложение), без браузерной сессии: куки сайта тут только мешают.
+async function androidApiCall(url, form, method, signal, fetchImpl = null) {
+  // Та же вежливая пауза, что и для веб-API: не долбим ВК пачкой.
+  const wait = API_MIN_INTERVAL_MS + Math.floor(Math.random() * API_JITTER_MS) - (Date.now() - lastApiCallAt);
+  if (wait > 0) await sleep(wait);
+  throwIfCancelled(signal);
+  lastApiCallAt = Date.now();
+  const headers = { ...ANDROID_HEADERS, 'content-type': 'application/x-www-form-urlencoded' };
+  let response;
+  try {
+    response = await fetchWithTimeout(url, { method: 'POST', headers, body: form.toString() }, REQUEST_TIMEOUT_MS, signal, fetchImpl);
+  } catch (error) {
+    if (signal?.aborted) throw new SyncCancelledError();
+    throw new VkError(0, `Нет связи с ВК: ${error?.message || 'запрос не прошёл'}`, method);
+  }
+  throwIfCancelled(signal);
+  const text = signal
+    ? (await readBody(response, signal)).toString('utf8')
+    : await response.text();
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    throw new VkError(0, 'ВК вернул не JSON — похоже, запрос перехвачен или блокируется провайдером.', method);
+  }
+  if (data.error) {
+    const code = Number(data.error.error_code) || 0;
+    const message = VK_ERRORS[code] || data.error.error_msg || `Ошибка ВК ${code}`;
+    const ban = data.error.ban_info || null;
+    throw new VkError(code, message, method, {
+      blocked: Boolean(ban),
+      restoreUrl: ban?.restore_url || null,
+    });
+  }
+  return data.response;
+}
+
 // Веб-эндпоинт музыкального сайта ВК: именно им пользуется сам сайт vk.ru.
 // Обычный api.vk.com/method/audio.get считается «сторонним клиентом» и ВК
 // замораживает за него аккаунты. Сайт шлёт POST на web.api.vk.ru с версией
@@ -130,9 +170,25 @@ async function readBody(response, signal = null) {
 const WEB_API_URL = 'https://web.api.vk.ru/method/';
 const API_URL = WEB_API_URL;
 
-async function callApi(method, params, token, baseUrl = API_URL, signal = null, fetchImpl = null) {
+async function callApi(method, params, token, baseUrl = API_URL, signal = null, fetchImpl = null, androidDeviceId = null) {
   const base = baseUrl || API_URL;
   const isWebApi = base === WEB_API_URL;
+  // Официальное Android-приложение: POST формой на api.vk.ru/method/ с
+  // версией 8.154, андроидными заголовками и device_id. Этот путь не ловит
+  // заморозки, потому что для ВК это обычный клиент, а не браузер с токеном.
+  const isAndroidApi = Boolean(androidDeviceId);
+  if (isAndroidApi) {
+    const form = new URLSearchParams();
+    for (const [key, value] of Object.entries(params || {})) {
+      if (value !== undefined && value !== null) form.set(key, String(value));
+    }
+    form.set('access_token', token);
+    form.set('v', ANDROID_API_VERSION);
+    form.set('lang', 'ru');
+    form.set('device_id', androidDeviceId);
+    throwIfCancelled(signal);
+    return androidApiCall(base + method, form, method, signal, fetchImpl);
+  }
   const url = new URL(base + method);
   const fields = { ...(params || {}) };
   for (const [key, value] of Object.entries(fields)) {
@@ -290,7 +346,7 @@ class VkSync {
   // чтобы две разные версии одной песни не отбирали имя друг у друга.
   #nameOwners = null;
 
-  constructor({ libraryRoot, userDataDir, coverCache, onEvent, apiBase, fetchImpl } = {}) {
+  constructor({ libraryRoot, userDataDir, coverCache, onEvent, apiBase, fetchImpl, androidDeviceId, androidFetch, androidApiBase } = {}) {
     this.libraryRoot = libraryRoot;
     this.userDataDir = userDataDir;
     this.coverCache = coverCache || null;
@@ -300,9 +356,29 @@ class VkSync {
     // В приложении сюда приходит session.fetch окна входа: запросы уходят
     // из того же Chromium-сеанса с его куки и отпечатком. В тестах — null.
     this.fetchImpl = typeof fetchImpl === 'function' ? fetchImpl : null;
+    // Вход через официальное Android-приложение: тогда запросы идут на
+    // api.vk.ru/method/ с версией 8.154, андроидными заголовками и тем же
+    // device_id, что у входа. Это не ловит заморозку веб-сессии.
+    this.androidDeviceId = androidDeviceId || null;
+    this.androidFetch = typeof androidFetch === 'function' ? androidFetch : null;
+    // Адрес Android-API вынесен отдельно: в тестах это локальный сервер,
+    // в приложении — api.vk.ru/method/.
+    this.androidApiBase = androidApiBase || ANDROID_API_URL;
     this.statePath = path.join(userDataDir, 'vk-sync.json');
     this.state = null;
     this.running = null;
+  }
+
+  // Параметры запроса к API для текущего режима входа. Обычный fetch (без
+  // браузерной сессии) уходит только в Android-режиме: там ВК ждёт запрос
+  // от приложения, а не от сайта.
+  #apiOptions() {
+    if (this.androidDeviceId) {
+      // fetchImpl в Android-режиме — заглушка тестов, в приложении его нет:
+      // официальное приложение ходит обычным fetch, без браузерной сессии.
+      return [this.androidApiBase, this.signal, this.androidFetch, this.androidDeviceId];
+    }
+    return [this.apiBase, this.signal, this.fetchImpl];
   }
 
   // Папки считаются от корня библиотеки каждый раз: корень может смениться
@@ -387,7 +463,7 @@ class VkSync {
       throwIfCancelled(this.signal);
       let page;
       try {
-        page = await callApi('audio.get', { count: PAGE_SIZE, offset }, token, this.apiBase, this.signal, this.fetchImpl);
+        page = await callApi('audio.get', { count: PAGE_SIZE, offset }, token, ...this.#apiOptions());
       } catch (error) {
         if (error?.cancelled || this.signal?.aborted) throw new SyncCancelledError();
         failed = true;
@@ -420,7 +496,7 @@ class VkSync {
       throwIfCancelled(this.signal);
       const response = await callApi('audio.getPlaylists', {
         owner_id: ownerId, count: PAGE_SIZE, offset, extended: 1, fields: 'photo_200',
-      }, token, this.apiBase, this.signal, this.fetchImpl);
+      }, token, ...this.#apiOptions());
       for (const person of Array.isArray(response?.profiles) ? response.profiles : []) {
         people.set(Number(person.id), person);
       }
@@ -513,7 +589,7 @@ class VkSync {
       if (groupIds.length) {
         const response = await callApi('groups.getById', {
           group_ids: groupIds.join(','), fields: 'photo_200',
-        }, token, this.apiBase, this.signal, this.fetchImpl);
+        }, token, ...this.#apiOptions());
         const groups = Array.isArray(response?.groups) ? response.groups
           : Array.isArray(response) ? response : [];
         for (const group of groups) rememberGroup(group);
@@ -521,7 +597,7 @@ class VkSync {
       if (userIds.length) {
         const response = await callApi('users.get', {
           user_ids: userIds.join(','), fields: 'photo_200',
-        }, token, this.apiBase, this.signal, this.fetchImpl);
+        }, token, ...this.#apiOptions());
         for (const person of Array.isArray(response) ? response : []) {
           if (person?.id) people.set(Number(person.id), person);
         }
@@ -549,7 +625,7 @@ class VkSync {
           access_key: playlist.access_key,
           count: PAGE_SIZE,
           offset,
-        }, token, this.apiBase, this.signal, this.fetchImpl);
+        }, token, ...this.#apiOptions());
       } catch (error) {
         if (error?.cancelled || this.signal?.aborted) throw new SyncCancelledError();
         failed = true;
@@ -902,12 +978,14 @@ class VkSync {
     throwIfCancelled(signal);
     let response;
     try {
-      // Тот же Referer, что у сайта ВК: ссылки на файлы ВК привязаны к сессии
-      // и IP, а запрос «из ниоткуда» выглядит подозрительно.
-      const headers = this.fetchImpl
-        ? { referer: 'https://vk.com/', origin: 'https://vk.com' }
-        : { 'user-agent': UA, referer: 'https://vk.com/' };
-      response = await fetchWithTimeout(url, { headers }, DOWNLOAD_TIMEOUT_MS, signal, this.fetchImpl);
+      // Referer/Origin: ссылки на файлы и обложки ВК отдаёт и по прямым
+      // ссылкам, и из приложения, но с заголовками клиента надёжнее.
+      const headers = this.androidDeviceId
+        ? { ...ANDROID_HEADERS, referer: 'https://vk.com/', origin: 'https://vk.com' }
+        : this.fetchImpl
+          ? { referer: 'https://vk.com/', origin: 'https://vk.com' }
+          : { 'user-agent': UA, referer: 'https://vk.com/' };
+      response = await fetchWithTimeout(url, { headers }, DOWNLOAD_TIMEOUT_MS, signal, this.androidDeviceId ? null : this.fetchImpl);
     } catch (error) {
       if (signal?.aborted) throw new SyncCancelledError();
       throw error;
@@ -993,10 +1071,12 @@ class VkSync {
     for (const candidate of candidates) {
       try {
         throwIfCancelled(this.signal);
-        const coverHeaders = this.fetchImpl
-          ? { referer: 'https://vk.com/' }
-          : { 'user-agent': UA, referer: 'https://vk.com/' };
-        const response = await fetchWithTimeout(candidate, { headers: coverHeaders }, REQUEST_TIMEOUT_MS * 2, this.signal, this.fetchImpl);
+        const coverHeaders = this.androidDeviceId
+          ? { ...ANDROID_HEADERS, referer: 'https://vk.com/' }
+          : this.fetchImpl
+            ? { referer: 'https://vk.com/' }
+            : { 'user-agent': UA, referer: 'https://vk.com/' };
+        const response = await fetchWithTimeout(candidate, { headers: coverHeaders }, REQUEST_TIMEOUT_MS * 2, this.signal, this.androidDeviceId ? null : this.fetchImpl);
         if (!response.ok) continue;
         const type = response.headers.get('content-type') || '';
         if (!/^image\//.test(type)) continue;
@@ -1451,10 +1531,10 @@ class VkSync {
           }
           const name = pickName(item.expected);
           const target = path.join(directory, name);
-          // Небольшая пауза между файлами: качать сотни треков без остановки —
-          // верный способ попасть под антифрод ВК. В тестах (локальный сервер)
-          // пауза не нужна.
-          if (this.apiBase === API_URL) await sleep(220 + Math.floor(Math.random() * 280));
+          // Пауза между файлами: качать сотни треков без остановки — верный
+          // способ попасть под антифрод ВК. В тестах (локальный сервер) пауза
+          // не нужна.
+          if (this.apiBase === API_URL || this.androidDeviceId) await sleep(220 + Math.floor(Math.random() * 280));
           await this.download(item.audio.url, target);
           // Уже есть в библиотеке (чаще всего — в «Моей музыке») — оставляем
           // путь, но байты не дублируем.

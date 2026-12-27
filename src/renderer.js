@@ -54,6 +54,9 @@ const state = {
   normalize: localStorage.getItem('normalizeLoudness') !== '0',
   vk: {
     hasToken: false,
+    hasSession: false,
+    hasAndroid: false,
+    androidHint: '',
     tokenHint: '',
     // Сессия есть, но ВК закрыл доступ к музыке (блокировка аккаунта).
     blocked: false,
@@ -4350,7 +4353,11 @@ function setVkUI(patch = {}) {
       sync.disabled = state.vk.syncing;
     }
   } else {
-    label.textContent = state.vk.syncing ? 'Синхронизация…' : 'Подключён';
+    // Вход через официальное Android-приложение — главный путь; сессия сайта
+    // в подписи только как запасной вариант.
+    label.textContent = state.vk.syncing
+      ? 'Синхронизация…'
+      : (state.vk.hasAndroid ? 'Подключён · приложение ВК' : 'Подключён');
     connect.title = 'Выйти из ВК';
     connect.disabled = state.vk.syncing;
     sync.textContent = 'Синхронизировать';
@@ -4394,10 +4401,15 @@ function openVkModal() {
   const status = $('#vk-modal-status');
   status.className = 'modal-status';
   status.textContent = state.vk.hasToken
-    ? 'Вход в ВК выполнен на этом компьютере. Можно входить заново или отключить сессию.'
-    : 'Вход выполняется в отдельном окне ВКонтакте. Логин и пароль плееру не передаются.';
+    ? 'Вход в ВК выполнен на этом компьютере. Можно войти заново другим способом или отключить сессию.'
+    : 'Вход идёт напрямую в ВК по HTTPS — так входит официальное приложение ВК, и ВК не замораживает за это музыку.';
   const input = $('#vk-token-input');
   if (input) input.value = '';
+  resetVkAndroidForm();
+  const password = $('#vk-android-password');
+  if (password) password.value = '';
+  const login = $('#vk-android-login');
+  if (login && state.vk.hasAndroid && state.vk.androidHint) login.placeholder = `Входили как ${state.vk.androidHint}`;
 }
 
 function closeVkModal() {
@@ -4455,6 +4467,8 @@ async function logoutVk() {
   setVkUI({
     hasToken: false,
     hasSession: false,
+    hasAndroid: false,
+    androidHint: '',
     blocked: false,
     restoreUrl: null,
     tokenHint: '',
@@ -4462,6 +4476,145 @@ async function logoutVk() {
     status: '',
   });
   closeVkModal();
+}
+
+// ---- Вход как в официальном Android-приложении ВК ---------------------------
+// Логин+пароль уходят прямо в ВК. Если он попросит код 2FA или капчу —
+// показываем поле и отправляем ещё раз с тем же логином/паролем (они лежат
+// в памяти формы до конца входа).
+
+const vkAndroidForm = { code: false, captchaSid: '', sms: false };
+
+function resetVkAndroidForm() {
+  vkAndroidForm.code = false;
+  vkAndroidForm.captchaSid = '';
+  vkAndroidForm.sms = false;
+  const codeRow = $('#vk-android-code-row');
+  const capRow = $('#vk-android-captcha-row');
+  if (codeRow) codeRow.hidden = true;
+  if (capRow) capRow.hidden = true;
+  const code = $('#vk-android-code');
+  const captcha = $('#vk-android-captcha');
+  if (code) code.value = '';
+  if (captcha) captcha.value = '';
+}
+
+function showVkAndroidCaptcha(sid, imageUrl) {
+  vkAndroidForm.captchaSid = sid || '';
+  const row = $('#vk-android-captcha-row');
+  const img = $('#vk-android-captcha-img');
+  if (imageUrl && img) img.src = imageUrl;
+  if (row) row.hidden = false;
+  // ВК может не прислать картинку (только sid) — тогда запрашиваем её сами.
+  if (!imageUrl) refreshVkAndroidCaptcha();
+}
+
+async function refreshVkAndroidCaptcha() {
+  if (!window.musicAPI.vkAndroidCaptcha) return;
+  try {
+    const result = await window.musicAPI.vkAndroidCaptcha(vkAndroidForm.captchaSid);
+    if (result?.sid) vkAndroidForm.captchaSid = result.sid;
+    if (result?.img) $('#vk-android-captcha-img').src = result.img;
+  } catch { /* картинка не обязательна */ }
+}
+
+async function submitVkAndroidLogin({ sms = false } = {}) {
+  const status = $('#vk-modal-status');
+  const button = $('#vk-android-login-start');
+  const login = $('#vk-android-login');
+  const password = $('#vk-android-password');
+  const codeInput = $('#vk-android-code');
+  const captchaInput = $('#vk-android-captcha');
+  if (!status || !button) return;
+  if (!login.value.trim() || !password.value) {
+    status.className = 'modal-status error';
+    status.textContent = 'Введите телефон или email и пароль ВК.';
+    (login.value.trim() ? password : login).focus();
+    return;
+  }
+  if (vkAndroidForm.code && !sms && !codeInput.value.trim() && !vkAndroidForm.captchaSid) {
+    status.className = 'modal-status error';
+    status.textContent = 'Введите код подтверждения из SMS или приложения.';
+    codeInput.focus();
+    return;
+  }
+  if (vkAndroidForm.captchaSid && !captchaInput.value.trim()) {
+    status.className = 'modal-status error';
+    status.textContent = 'Введите код с картинки.';
+    captchaInput.focus();
+    return;
+  }
+  button.disabled = true;
+  status.className = 'modal-status';
+  status.textContent = sms ? 'Прошу ВК прислать код по SMS…' : 'Вхожу в ВК…';
+  try {
+    const payload = {
+      login: login.value,
+      password: password.value,
+      code: codeInput.value.trim() || undefined,
+      captchaSid: vkAndroidForm.captchaSid || undefined,
+      captchaKey: captchaInput.value.trim() || undefined,
+      forceSms: sms || undefined,
+    };
+    const result = await window.musicAPI.vkAndroidLogin?.(payload);
+    if (result?.state === 'ok') {
+      resetVkAndroidForm();
+      password.value = '';
+      status.className = 'modal-status ok';
+      status.textContent = `Готово: ВК отдаёт ${result.total ?? 0} записей. Вход как в официальном приложении — заморозки быть не должно.`;
+      setVkUI({
+        hasToken: true,
+        hasAndroid: true,
+        androidHint: result.loginHint || '',
+        hasSession: false,
+        blocked: false,
+        tokenHint: `приложение ВК${result.loginHint ? ` · ${result.loginHint}` : ''}`,
+        status: `В ВК ${result.total ?? 0} записей`,
+      });
+      setTimeout(() => {
+        closeVkModal();
+        openVkPlaylistPicker();
+      }, 900);
+      return;
+    }
+    if (result?.state === 'blocked') {
+      status.className = 'modal-status error';
+      status.textContent = result.message || 'ВК закрыл доступ к музыке этого аккаунта.';
+      setVkUI({ hasToken: true, hasAndroid: true, blocked: true, restoreUrl: result.restoreUrl || null, syncing: false });
+      setTimeout(() => closeVkModal(), 1600);
+      return;
+    }
+    if (result?.state === '2fa') {
+      vkAndroidForm.code = true;
+      const row = $('#vk-android-code-row');
+      if (row) row.hidden = false;
+      const label = $('#vk-android-code-label');
+      if (label) {
+        const smsHint = result.validationType === 'sms' || result.validationType === '2fa_sms';
+        label.textContent = smsHint
+          ? `Код из SMS${result.phoneMask ? ` (${result.phoneMask})` : ''}`
+          : (result.phoneMask ? `Код из приложения-аутентификатора или SMS (${result.phoneMask})` : 'Код подтверждения');
+      }
+      status.className = 'modal-status';
+      status.textContent = result.message || 'ВК просит подтвердить вход: введите код.';
+      codeInput?.focus();
+      return;
+    }
+    if (result?.state === 'captcha') {
+      showVkAndroidCaptcha(result.captchaSid, result.captchaImg);
+      status.className = 'modal-status';
+      status.textContent = result.message || 'ВК просит ввести код с картинки.';
+      captchaInput?.focus();
+      return;
+    }
+    status.className = 'modal-status error';
+    status.textContent = result?.message || 'Не удалось войти в ВК.';
+  } catch (error) {
+    status.className = 'modal-status error';
+    status.textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
 }
 
 async function saveVkToken() {
@@ -4738,6 +4891,20 @@ function bindVkEvents() {
     if (event.target.id === 'vk-playlists-modal') closeVkPlaylistPicker();
   });
   $('#vk-login-start')?.addEventListener('click', startVkLogin);
+  // Вход как в официальном Android-приложении: Enter в любом поле отправляет
+  // форму, а шаг с кодом/капчей можно повторить с тем же логином и паролем.
+  $('#vk-android-login-start')?.addEventListener('click', () => submitVkAndroidLogin());
+  for (const id of ['#vk-android-login', '#vk-android-password', '#vk-android-code', '#vk-android-captcha']) {
+    $(id)?.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') { event.preventDefault(); submitVkAndroidLogin(); }
+    });
+  }
+  $('#vk-android-sms')?.addEventListener('click', async () => {
+    vkAndroidForm.sms = true;
+    await submitVkAndroidLogin({ sms: true });
+    vkAndroidForm.sms = false;
+  });
+  $('#vk-android-captcha-refresh')?.addEventListener('click', refreshVkAndroidCaptcha);
   $('#vk-modal-close')?.addEventListener('click', closeVkModal);
   $('#vk-modal-cancel')?.addEventListener('click', closeVkModal);
   $('#vk-open-auth')?.addEventListener('click', () => window.musicAPI.vkOpenAuth?.());

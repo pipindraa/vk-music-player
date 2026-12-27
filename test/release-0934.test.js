@@ -15,11 +15,11 @@ test('ВК 0.9.34: запросы идут через Chromium-сессию вх
 
   // VkSync умеет принимать fetchImpl (session.fetch) и передаёт его во все запросы.
   assert.match(sync, /function pickFetch\(fetchImpl\)/);
-  assert.match(sync, /constructor\(\{ libraryRoot, userDataDir, coverCache, onEvent, apiBase, fetchImpl \}/);
-  assert.match(sync, /async function callApi\(method, params, token, baseUrl = API_URL, signal = null, fetchImpl = null\)/);
+  assert.match(sync, /constructor\(\{ libraryRoot, userDataDir, coverCache, onEvent, apiBase, fetchImpl,/);
+  assert.match(sync, /async function callApi\(method, params, token, baseUrl = API_URL, signal = null, fetchImpl = null, androidDeviceId = null\)/);
   assert.match(sync, /await fetchWithTimeout\(url\.toString\(\), options, REQUEST_TIMEOUT_MS, signal, fetchImpl\)/);
-  assert.match(sync, /const headers = this\.fetchImpl\s*\n?\s*\? \{ referer: 'https:\/\/vk\.com\/', origin: 'https:\/\/vk\.com' \}/);
-  assert.match(sync, /await fetchWithTimeout\(url, \{ headers \}, DOWNLOAD_TIMEOUT_MS, signal, this\.fetchImpl\)/);
+  assert.match(sync, /const headers = this\.androidDeviceId\s*\n?\s*\? \{ \.\.\.ANDROID_HEADERS, referer: 'https:\/\/vk\.com\/', origin: 'https:\/\/vk\.com' \}/);
+  assert.match(sync, /await fetchWithTimeout\(url, \{ headers \}, DOWNLOAD_TIMEOUT_MS, signal, this\.androidDeviceId \? null : this\.fetchImpl\)/);
 
   // Вход: UA с настоящей версией Chromium и общий session.fetch без ручного Cookie.
   assert.match(login, /const CHROME_MAJOR = String\(process\.versions\.chrome/);
@@ -32,7 +32,7 @@ test('ВК 0.9.34: запросы идут через Chromium-сессию вх
   assert.doesNotMatch(login, /headers:\s*\{\s*\n\s*cookie,/);
 
   // main передаёт сессионный fetch в синхронизацию и не ходит в ВК при открытии настроек.
-  assert.match(main, /fetchImpl: vkLogin\?\.httpFetch \|\| null/);
+  assert.match(main, /fetchImpl: native \? null : \(vkLogin\?\.httpFetch \|\| null\)/);
   assert.doesNotMatch(main, /if \(hasSession\) await vkLogin\.ensureToken/);
 });
 

@@ -282,12 +282,42 @@
         </div>
         <button class="icon-button" id="vk-modal-close" title="Закрыть">×</button>
       </div>
-      <p class="modal-text">Плеер скачает новые треки из вашей «Моей музыки» ВК и возьмёт обложки прямо из VK. Вход выполняется один раз в окне ВКонтакте — плеер хранит сессию так же, как браузер, и сам обновляет доступ (веб-токены ВК живут 15 минут и без сессии не годятся).</p>
-      <button class="primary-button vk-primary" id="vk-login-start">Войти в ВК</button>
-      <div class="modal-status" id="vk-modal-status">Вход выполняется в отдельном окне ВКонтакте. Логин и пароль плееру не передаются.</div>
+      <p class="modal-text">Плеер скачает новые треки из вашей «Моей музыки» ВК и возьмёт обложки прямо из VK. <b>Основной вход</b> — как в официальном приложении ВК для Android: ВК выдаёт обычный токен приложения и не замораживает за него музыку. Пароль никуда не сохраняется — только токен и идентификатор устройства.</p>
+      <div class="vk-android-form">
+        <label class="modal-field">
+          <span>Телефон или email</span>
+          <input id="vk-android-login" type="text" autocomplete="username" placeholder="+7 900 000-00-00 или email" spellcheck="false">
+        </label>
+        <label class="modal-field">
+          <span>Пароль ВК</span>
+          <input id="vk-android-password" type="password" autocomplete="current-password" placeholder="Пароль">
+        </label>
+        <div class="vk-android-2fa" id="vk-android-code-row" hidden>
+          <label class="modal-field">
+            <span id="vk-android-code-label">Код подтверждения</span>
+            <input id="vk-android-code" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="Код из SMS или приложения" spellcheck="false">
+          </label>
+          <button class="secondary-button" id="vk-android-sms" type="button">Прислать SMS</button>
+        </div>
+        <div class="vk-android-captcha" id="vk-android-captcha-row" hidden>
+          <img id="vk-android-captcha-img" alt="Капча" draggable="false">
+          <label class="modal-field">
+            <span>Код с картинки</span>
+            <input id="vk-android-captcha" type="text" placeholder="Введите символы" spellcheck="false" autocomplete="off">
+          </label>
+          <button class="secondary-button" id="vk-android-captcha-refresh" type="button">Другая картинка</button>
+        </div>
+        <button class="primary-button vk-primary vk-android-submit" id="vk-android-login-start" type="button">Войти в ВК</button>
+      </div>
+      <div class="modal-status" id="vk-modal-status">Вход идёт напрямую в ВК по HTTPS. Если аккаунт с двухфакторной защитой, плеер спросит код.</div>
+      <details class="vk-advanced">
+        <summary>Войти через сайт ВК (запасной способ)</summary>
+        <p class="modal-text">Откроется окно ВКонтакте, как в браузере. ВК часто замораживает музыку за такой вход, поэтому он только запасной.</p>
+        <button class="secondary-button" id="vk-login-start" type="button">Открыть окно входа ВК</button>
+      </details>
       <details class="vk-advanced">
         <summary>Вставить токен вручную</summary>
-        <p class="modal-text">Запасной вариант: веб-токен живёт около 15 минут, так что синхронизация будет работать только сразу после вставки.</p>
+        <p class="modal-text">Запасной вариант: вставьте готовый токен ВК (например, с vkhost) — он живёт, пока ВК его не отзовёт.</p>
         <label class="modal-field">
           <span>Токен</span>
           <textarea id="vk-token-input" rows="3" placeholder="vk1.a...." spellcheck="false"></textarea>
