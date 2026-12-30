@@ -13,7 +13,10 @@
 
 const { BrowserWindow, session, shell } = require('electron');
 const path = require('node:path');
-const fs = require('node:fs');
+// Именно promises-версия: у обычного node:fs функции требуют callback, и
+// `await fs.rm(путь, { recursive: true })` падал в главном процессе с
+// «callback is not a function» (окно ошибки Electron).
+const fs = require('node:fs/promises');
 
 // vk.com — единственный клиент, которому ВК отдаёт web_token (остальные
 // приложения vkhost заблокированы).
