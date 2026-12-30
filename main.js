@@ -17,6 +17,7 @@ const { dedupeLibrary } = require('./dedupe');
 const { removeTrackFile } = require('./track-actions');
 const { rememberDeletion } = require('./deletions');
 const { loadMyMusic, addMyMusicKeys, removeMyMusicKeys } = require('./my-music');
+const { VkMix, normalizeMixPayload } = require('./vk-mix');
 const { migratePlaylistFolders } = require('./library-migration');
 
 // Путь по умолчанию пуст: библиотека появляется, только когда человек сам
@@ -782,6 +783,101 @@ ipcMain.handle('vk:sync', async (_event, options = {}) => {
   return runVkSync(exclude ? { downloadFiles: true, excludePlaylists: exclude } : { downloadFiles: true });
 });
 ipcMain.handle('vk:sync-covers', async () => runVkSync({ downloadFiles: false, coverLimit: 60 }));
+
+// ---- VK Микс --------------------------------------------------------------
+// Как в VK X: тот же официальный Android-протокол (токен приложения, v=8.154,
+// device_id), порции треков по номеру append. Ссылки ВК временные, поэтому
+// трек сначала качается в кэш плеера, а «сохранить» кладёт файл в «Мою музыку».
+
+// Один вход для всех запросов микса: проверяем, что вход именно через
+// приложение ВК (веб-токен сайта Микс не отдаёт), и один раз обновляем токен,
+// если ВК ответил «authorization failed».
+async function runMixTask(task) {
+  const resolved = await resolveVkToken();
+  if (!resolved.token) {
+    if (resolved.blocked) {
+      return {
+        state: 'blocked',
+        message: resolved.message || 'ВК закрыл доступ к музыке этого аккаунта.',
+        restoreUrl: resolved.restoreUrl || null,
+      };
+    }
+    return { state: 'no-token', message: 'Войдите в ВК, чтобы слушать Микс.' };
+  }
+  if (resolved.source !== 'android' || !resolved.deviceId) {
+    return {
+      state: 'no-android',
+      message: 'Микс работает после входа через приложение ВК: «Подключить ВК» → телефон или email и пароль.',
+    };
+  }
+  const settings = await readSettings();
+  const mix = new VkMix({
+    token: resolved.token,
+    deviceId: resolved.deviceId,
+    libraryRoot: normalizeLibraryRoot(settings.libraryPath),
+    userDataDir: app.getPath('userData'),
+  });
+  const attempt = async () => {
+    try {
+      return { value: await task(mix) };
+    } catch (error) {
+      return { error };
+    }
+  };
+  let outcome = await attempt();
+  if (outcome.error && outcome.error.code === 5 && !outcome.error.blocked) {
+    const fresh = await vkAndroid.ensureToken({ force: true }).catch(() => null);
+    if (fresh?.ok) {
+      mix.token = fresh.token;
+      outcome = await attempt();
+    }
+  }
+  if (!outcome.error) return outcome.value;
+  const error = outcome.error;
+  if (error.blocked) {
+    return { state: 'blocked', message: error.message || 'ВК закрыл доступ к музыке этого аккаунта.', restoreUrl: error.restoreUrl || null };
+  }
+  return { state: 'error', message: error?.message || String(error), code: error?.code ?? null };
+}
+
+ipcMain.handle('vk:mix', async (_event, payload = {}) => runMixTask((mix) => mix.fetchPortion({
+  mixId: payload?.mixId || 'common',
+  append: payload?.append,
+  count: payload?.count,
+  withTitle: !Number(payload?.append),
+})));
+
+// Трек для прослушивания: скачать в кэш плеера и отдать file:// ссылку.
+ipcMain.handle('vk:mix-track', async (_event, payload = {}) => {
+  const track = normalizeMixPayload(payload);
+  if (!track) return { state: 'error', message: 'Некорректный трек.' };
+  return runMixTask((mix) => mix.cacheTrack(track));
+});
+
+// Сохранить трек в «Мою музыку»: файл ляжет в библиотеку, ключ — в my-music.json.
+ipcMain.handle('vk:mix-save', async (_event, payload = {}) => {
+  const settings = await readSettings();
+  const root = normalizeLibraryRoot(settings.libraryPath);
+  if (!root) return { state: 'no-folder', message: 'Сначала выберите папку с музыкой.' };
+  const track = normalizeMixPayload(payload);
+  if (!track) return { state: 'error', message: 'Некорректный трек.' };
+  const result = await runMixTask((mix) => mix.downloadTrack(track));
+  if (result?.state === 'ok') {
+    libraryScanCache = { at: 0, path: '', library: null };
+    // Обложка из ВК — в общий кэш, чтобы сохранённый трек сразу был с картинкой.
+    if (track.cover) {
+      try {
+        const sync = createSync(root);
+        await sync.syncCover({
+          artist: result.artist,
+          title: result.title,
+          album: { title: '', thumb: { photo_600: track.cover } },
+        });
+      } catch { /* без обложки трек всё равно на месте */ }
+    }
+  }
+  return result;
+});
 
 ipcMain.handle('library:choose', async () => {
   const result = await dialog.showOpenDialog({

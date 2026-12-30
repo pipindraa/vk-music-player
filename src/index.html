@@ -22,6 +22,7 @@
       <nav class="main-nav" aria-label="Основная навигация">
         <button class="nav-item active" data-view="home"><span class="nav-icon">⌂</span>Главная</button>
         <button class="nav-item" data-view="myMusic"><span class="nav-icon">♫</span>Моя музыка</button>
+        <button class="nav-item" data-view="mix"><span class="nav-icon">✦</span>Микс</button>
         <button class="nav-item" data-view="artists"><span class="nav-icon">☺</span>Музыканты</button>
         <button class="nav-item" data-view="recent"><span class="nav-icon">◷</span>Недавно слушали</button>
         <button class="nav-item" data-view="playlists"><span class="nav-icon">☰</span>Плейлисты</button>
@@ -132,6 +133,20 @@
           <button class="text-button" id="playlist-create-page" title="Создать свой плейлист">＋ Новый плейлист</button>
         </div>
         <div class="playlist-grid wide" id="playlists-page-grid"></div>
+      </section>
+
+      <section class="mix-page" id="mix-page" hidden>
+        <div class="mix-head">
+          <div class="mix-copy">
+            <h2>VK Микс</h2>
+            <span class="mix-status" id="mix-status"></span>
+          </div>
+          <div class="mix-actions">
+            <button class="primary-button" id="mix-play" type="button" title="Включить микс">▶ Слушать микс</button>
+            <button class="secondary-button" id="mix-more" type="button" title="Попросить у ВК следующую порцию новых треков">＋ Ещё треки</button>
+          </div>
+        </div>
+        <div class="track-list mix-list" id="mix-list"></div>
       </section>
 
       <section class="settings-page" id="settings-page" hidden>

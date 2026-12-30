@@ -1199,6 +1199,22 @@ body.mini .current-action svg { width:14px; height:14px; }
 .menu-row.locked:hover { background:transparent; }
 .menu-row-my.in .menu-check { color:#ff9db8; }
 
+/* ---- VK Микс ------------------------------------------------------------ */
+.mix-page { display:block; }
+.mix-page[hidden] { display:none; }
+.mix-head { display:flex; align-items:center; justify-content:space-between; gap:16px; margin:0 0 14px; padding:14px 16px; border:1px solid var(--line); border-radius:14px; background:linear-gradient(160deg, var(--panel-2), var(--panel)); }
+.mix-copy { display:grid; gap:4px; min-width:0; }
+.mix-copy h2 { margin:0; font-size:17px; }
+.mix-status { color:var(--muted); font-size:12px; }
+.mix-actions { display:flex; gap:8px; flex:0 0 auto; }
+.mix-list { display:grid; }
+.mix-row .track-playlist { color:var(--muted); font-size:12px; }
+.mix-row .track-actions { justify-content:flex-end; }
+/* Сердечко в миксе видно всегда: это главное действие — сохранить новый трек. */
+.mix-row .track-actions button { opacity:1; }
+.mix-row.mix-loading .row-play { opacity:.7; }
+.mix-row .track-action:disabled { opacity:.65; cursor:default; }
+
 /* ---- Вход как в официальном приложении ВК ------------------------------ */
 .vk-android-form { display:grid; gap:10px; margin:14px 0 10px; }
 .vk-android-form .modal-field { margin:0; }

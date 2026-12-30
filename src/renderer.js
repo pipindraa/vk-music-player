@@ -68,6 +68,18 @@ const state = {
   },
   // Открытое меню «Добавить в плейлист» у кнопки «＋».
   playlistMenu: null,
+  // VK Микс: порции новых треков из ВК. Живут только в памяти на время
+  // сеанса: ссылки ВК временные, при новом запуске микс собирается заново.
+  mix: {
+    tracks: [],
+    nextAppend: 0,
+    title: '',
+    loading: false,
+    caching: '',
+    saving: '',
+    error: '',
+    empty: false,
+  },
 };
 
 const $ = (selector) => document.querySelector(selector);
@@ -153,7 +165,7 @@ function coverKey(track) {
 }
 
 function coverFor(track) {
-  return state.covers.get(coverKey(track)) || null;
+  return state.covers.get(coverKey(track)) || track?.cover || null;
 }
 
 // ---- Сгенерированные обложки -----------------------------------------------
@@ -530,6 +542,7 @@ function sectionTitle() {
   if (state.view === 'recent') return 'Недавно слушали';
   if (state.view === 'playlists') return 'Плейлисты';
   if (state.view === 'myMusic') return 'Моя музыка';
+  if (state.view === 'mix') return 'Микс';
   if (state.view === 'notInVk') return 'Не в ВК';
   if (state.view === 'artists') return 'Музыканты';
   if (state.view === 'settings') return 'Настройки';
@@ -600,7 +613,19 @@ function updateHeader(tracks) {
       || (state.view === 'artists' && !state.artist)
       || (state.view === 'playlists' && !state.playlist)
       || state.view === 'settings'
+      || state.view === 'mix'
       || Boolean(state.library?.folderMissing);
+  }
+  if (state.view === 'mix') {
+    const total = state.mix.tracks.length;
+    const hasVk = Boolean(state.vk.hasToken) && !state.vk.blocked;
+    $('#hero-subtitle').textContent = !hasVk
+      ? 'Войдите в ВК — и здесь появится поток новых треков'
+      : total
+        ? `${total} ${pluralTracks(total)} · ${state.mix.title || 'персональный поток'}`
+        : 'Новые треки, которые ВК подбирает под ваш вкус';
+    if (eyebrow) eyebrow.textContent = 'VK МИКС';
+    return;
   }
   if (state.view === 'settings') {
     $('#hero-subtitle').textContent = state.library?.folderMissing
@@ -2215,7 +2240,8 @@ function renderTracks(options = {}) {
   const artistsPage = state.view === 'artists' && !state.artist;
   const playlistsPage = state.view === 'playlists' && !state.playlist;
   const settingsPage = state.view === 'settings';
-  const listVisible = !home && !artistsPage && !playlistsPage && !settingsPage;
+  const mixPage = state.view === 'mix';
+  const listVisible = !home && !artistsPage && !playlistsPage && !settingsPage && !mixPage;
   const toolbar = document.querySelector('.toolbar');
   const section = document.querySelector('.track-section');
   if (toolbar) toolbar.hidden = !listVisible;
@@ -2371,6 +2397,7 @@ function render(options = {}) {
   renderHome();
   renderArtistsPage();
   renderPlaylistsPage();
+  renderMix();
   renderSettings();
   renderTracks(options);
   renderQueue();
@@ -2549,7 +2576,9 @@ function migrateRefs() {
 
 // Обложки докачиваются порциями и только для того, что реально видно.
 function queueCoverPrefetch(tracks) {
-  const missing = tracks.filter((track) => !state.covers.has(coverKey(track)) && !state.coverMisses?.has(coverKey(track)));
+  // У треков Микса обложка приходит из ВК вместе с записью — искать её в
+  // локальном кэше незачем.
+  const missing = tracks.filter((track) => !track.mix && !state.covers.has(coverKey(track)) && !state.coverMisses?.has(coverKey(track)));
   for (const track of missing) {
     if (state.coverQueue.some((item) => item.id === track.id)) continue;
     state.coverQueue.push(track);
@@ -2922,6 +2951,8 @@ function playOrToggle(id, source = visibleTracks()) {
 function playFromQueue(id) {
   const track = state.queue.find((item) => item.id === id) || findTrack(id);
   if (!track) return;
+  // Трек Микса ещё не скачан в кэш — обычный запуск увёл бы <audio> в пустоту.
+  if (track.mix && !track.url) { playMixTrack(id); return; }
   if (!state.contextTracks.length) {
     state.contextTracks = [...state.queue];
     state.contextNatural = [...state.queue];
@@ -2930,6 +2961,8 @@ function playFromQueue(id) {
 }
 
 function startTrack(track) {
+  if (!track) return;
+  if (track.mix && !track.url) { playMixTrack(track.id); return; }
   state.current = track;
   audio.src = track.url;
   applyGain(track, true);
@@ -2989,9 +3022,32 @@ function updateCurrentActions() {
   const track = state.current;
   wrap.hidden = !track;
   const addButton = $('#current-add-playlist');
-  if (addButton) addButton.disabled = !track;
   const myButton = $('#current-toggle-my-music');
+  const isMix = Boolean(track?.mix);
+  // У трека Микса нет файла в библиотеке, пока его не сохранили: «В плейлист»
+  // заработает только после сохранения, а сердечко скачивает трек в «Мою музыку».
+  if (addButton) {
+    addButton.disabled = !track || isMix;
+    addButton.title = isMix
+      ? 'Сначала сохраните трек в «Мою музыку» — тогда его можно добавить в плейлист'
+      : 'Добавить в плейлист';
+  }
   if (!myButton) return;
+  if (isMix) {
+    const saved = mixSavedTrack(track);
+    const saving = state.mix.saving === track.id;
+    myButton.disabled = Boolean(saved) || saving;
+    myButton.classList.toggle('in', Boolean(saved));
+    myButton.title = saved
+      ? 'Уже в «Моей музыке»'
+      : saving
+        ? 'Скачиваю трек из ВК…'
+        : 'Скачать трек из ВК и добавить в «Мою музыку»';
+    myButton.setAttribute('aria-label', myButton.title);
+    const mixLabel = myButton.querySelector('.current-action-label');
+    if (mixLabel) mixLabel.textContent = saved ? 'В «Моей музыке»' : saving ? 'Скачиваю…' : 'Сохранить в библиотеку';
+    return;
+  }
   const fromVk = track?.inVkOrder === true;
   const manual = Boolean(track?.manualInMyMusic);
   myButton.disabled = !track || fromVk;
@@ -3010,8 +3066,10 @@ function updateCurrentActions() {
 
 // После пересканирования объект текущего трека мог пересоздаться: находим его
 // заново по ключу, иначе кнопки панели смотрели бы на старый состав подборок.
+// Трек Микса не подменяем: его ссылка ведёт в кэш, а в библиотеку он попадёт
+// только после «Сохранить».
 function refreshCurrentTrack() {
-  if (!state.current || !state.library) return;
+  if (!state.current || !state.library || state.current.mix) return;
   const fresh = findByRef(trackRef(state.current));
   if (fresh) state.current = fresh;
 }
@@ -3051,12 +3109,24 @@ async function toggleTrackMyMusic(id) {
 function bindCurrentActions() {
   $('#current-add-playlist')?.addEventListener('click', (event) => {
     if (!state.current) return;
+    if (state.current.mix) {
+      showToast('Сначала сохраните трек в «Мою музыку» — тогда его можно добавить в плейлист');
+      return;
+    }
     openPlaylistMenu({ trackIds: [state.current.id], anchor: event.currentTarget });
   });
   $('#current-toggle-my-music')?.addEventListener('click', async (event) => {
     const button = event.currentTarget;
     const track = state.current;
     if (!track) return;
+    // Трек Микса ещё не в библиотеке: сердечко скачивает его в «Мою музыку».
+    if (track.mix) {
+      if (mixSavedTrack(track)) return;
+      button.disabled = true;
+      await saveMixTrack(track.id);
+      updateCurrentActions();
+      return;
+    }
     const wasManual = Boolean(track.manualInMyMusic);
     button.disabled = true;
     const ok = await applyMyMusicToggle(track);
@@ -3080,18 +3150,17 @@ function rebuildQueue() {
   renderQueue();
 }
 
-// Подсветка играющей строки без перерисовки списка.
+// Подсветка играющей строки без перерисовки списка. Строки Микса живут в
+// отдельном контейнере (#mix-list), поэтому ищем по всему документу.
 function markPlayingRow() {
-  const list = $('#track-list');
-  if (!list) return;
-  list.querySelectorAll('.track-row.playing').forEach((row) => {
+  document.querySelectorAll('.track-row.playing').forEach((row) => {
     if (row.dataset.trackId === state.current?.id) return;
     row.classList.remove('playing');
     const button = row.querySelector('.row-play');
     if (button) button.textContent = '▶';
   });
   if (!state.current) return;
-  const row = list.querySelector(`[data-track-id="${state.current.id}"]`);
+  const row = document.querySelector(`[data-track-id="${CSS.escape(String(state.current.id))}"]`);
   if (!row) return;
   row.classList.add('playing');
   const button = row.querySelector('.row-play');
@@ -3167,10 +3236,16 @@ function nextTrack(direction = 1, { auto = false } = {}) {
   const index = source.findIndex((track) => track.id === state.current?.id);
   if (index === -1) {
     // Текущего нет в контексте (например, очередь очищена) — начинаем с начала.
-    startTrack(source[0]);
+    playContextTrack(source[0]);
     return;
   }
   const next = index + direction;
+  // Микс ВК бесконечный: порция кончилась — просим у ВК следующую и играем
+  // дальше. Если ВК новых треков не дал, continueMix остановит плеер.
+  if (direction > 0 && next >= source.length && state.current?.mix) {
+    continueMix(auto);
+    return;
+  }
   // Список кончился, а повтор выключен: останавливаемся на последнем треке,
   // а не прыгаем молча в начало.
   if (auto && direction > 0 && next >= source.length && state.repeat === 'off') {
@@ -3180,7 +3255,14 @@ function nextTrack(direction = 1, { auto = false } = {}) {
     markPlayingRow();
     return;
   }
-  startTrack(source[(next + source.length) % source.length]);
+  playContextTrack(source[(next + source.length) % source.length]);
+}
+
+// Запуск трека из контекста: трек Микса сначала скачивается в кэш.
+function playContextTrack(track) {
+  if (!track) return;
+  if (track.mix && !track.url) { playMixTrack(track.id); return; }
+  startTrack(track);
 }
 
 // ---- Маленький плеер ------------------------------------------------------
@@ -3290,6 +3372,9 @@ document.querySelectorAll('[data-view]').forEach((button) => button.addEventList
   if (input) input.value = '';
   render();
   document.querySelector('.content')?.scrollTo({ top: 0 });
+  // Микс собирается при первом открытии раздела. Если вход в ВК уже есть —
+  // сразу просим у ВК первую порцию новых треков.
+  if (state.view === 'mix') openMix();
 }));
 // ---- Порядок подборок перетаскиванием --------------------------------------
 // Плитки в сетке можно тащить мышкой: новая подборка встаёт на место той,
@@ -3635,9 +3720,12 @@ $('#shuffle-all').addEventListener('click', () => { setShuffle(true); playCollec
 $('#shuffle-toggle').addEventListener('click', () => setShuffle(!state.shuffle));
 $('#repeat-toggle').addEventListener('click', cycleRepeat);
 $('#toggle-play').addEventListener('click', () => {
-  if (!state.current) return playCollection(visibleTracks());
+  if (!state.current) {
+    if (state.view === 'mix') { mixPlay(); return; }
+    return playCollection(visibleTracks());
+  }
   // Восстановленный последний трек ещё не загружен в <audio>: запускаем его.
-  if (!audio.getAttribute('src')) { startTrack(state.current); return; }
+  if (!audio.getAttribute('src')) { playContextTrack(state.current); return; }
   if (audio.paused) { applyGain(state.current); audio.play(); } else audio.pause();
 });
 $('#previous-track').addEventListener('click', () => nextTrack(-1));
@@ -4475,7 +4563,10 @@ async function logoutVk() {
     lastSync: null,
     status: '',
   });
+  // Микс без входа в ВК недоступен: забываем и треки, и ошибки прошлого входа.
+  resetMixState();
   closeVkModal();
+  if (state.view === 'mix') render();
 }
 
 // ---- Вход как в официальном Android-приложении ВК ---------------------------
@@ -4571,6 +4662,10 @@ async function submitVkAndroidLogin({ sms = false } = {}) {
         tokenHint: `приложение ВК${result.loginHint ? ` · ${result.loginHint}` : ''}`,
         status: `В ВК ${result.total ?? 0} записей`,
       });
+      // Вход появился — Микс можно собирать. Если раздел уже открыт, просим
+      // первую порцию сразу, не дожидаясь повторного клика по меню.
+      resetMixState();
+      if (state.view === 'mix') openMix();
       setTimeout(() => {
         closeVkModal();
         openVkPlaylistPicker();
@@ -5030,6 +5125,300 @@ async function initVk() {
     setVkUI();
   }
   bindVkEvents();
+}
+
+// ---- VK Микс ----------------------------------------------------------------
+// Как в VK X: ВК отдаёт порции новых треков (audio.getStreamMixAudios), мы
+// играем их из кэша и даём сохранить понравившиеся в «Мою музыку».
+
+function resetMixState() {
+  state.mix.tracks = [];
+  state.mix.nextAppend = 0;
+  state.mix.title = '';
+  state.mix.loading = false;
+  state.mix.caching = '';
+  state.mix.saving = '';
+  state.mix.error = '';
+  state.mix.empty = false;
+}
+
+function openMix() {
+  if (state.view !== 'mix') return;
+  if (!state.vk.hasToken || state.vk.blocked) { renderMix(); return; }
+  if (!state.mix.tracks.length && !state.mix.loading && !state.mix.error) loadMix({ reset: true });
+}
+
+// Уже сохранённый в «Мою музыку» трек Микса (ищем по ключу в библиотеке).
+function mixSavedTrack(track) {
+  if (!track?.mix || !track.key || track.key === '\u0000') return null;
+  return uniqueTracks().find((item) => item.key === track.key && item.inMyMusic !== false) || null;
+}
+
+function mixHasFile(track) {
+  if (!track?.key || track.key === '\u0000') return false;
+  return uniqueTracks().some((item) => item.key === track.key);
+}
+
+// Видимые треки Микса: поиск по строке сверху работает и здесь.
+function mixTracks() {
+  const query = state.search.trim().toLocaleLowerCase();
+  if (!query) return state.mix.tracks;
+  const needle = searchKey(query);
+  return state.mix.tracks.filter((track) => searchHaystack(track).includes(needle));
+}
+
+function mixRowMarkup(track) {
+  const playing = Boolean(state.current) && (state.current.id === track.id || (state.current.mix && track.key && state.current.key === track.key));
+  const saved = mixSavedTrack(track);
+  const hasFile = Boolean(saved) || mixHasFile(track);
+  const saving = state.mix.saving === track.id;
+  const caching = state.mix.caching === track.id;
+  const title = saved
+    ? 'Уже в «Моей музыке»'
+    : saving
+      ? 'Сохраняю трек в библиотеку…'
+      : hasFile
+        ? 'Добавить в «Мою музыку» (файл уже в библиотеке)'
+        : 'Скачать в «Мою музыку» — файл ляжет в библиотеку';
+  const heart = `<button class="track-action track-action-my ${hasFile ? 'in' : ''}" data-mix-save="${escapeHtml(track.id)}" title="${escapeHtml(title)}" aria-label="${escapeHtml(title)}" ${saving || saved ? 'disabled' : ''}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20.3s-7.6-4.6-7.6-10.1A4.4 4.4 0 0 1 12 7.4a4.4 4.4 0 0 1 7.6 2.8c0 5.5-7.6 10.1-7.6 10.1Z"/></svg></button>`;
+  return `
+    <div class="track-row mix-row ${playing ? 'playing' : ''}${caching ? ' mix-loading' : ''}" data-track-id="${escapeHtml(track.id)}">
+      <button class="row-play" data-mix-play="${escapeHtml(track.id)}" title="Слушать">${playing && !audio.paused ? '❚❚' : (caching ? '…' : '▶')}</button>
+      <div class="track-main">${artMarkup(track, 'mini-art', { editable: false })}<div class="track-text"><span class="track-title">${escapeHtml(track.title)}</span><span class="track-artist">${escapeHtml(track.artist)}${caching ? ' · загружаю…' : saving ? ' · сохраняю…' : ''}</span></div></div>
+      <span class="track-playlist">${track.duration ? formatTime(track.duration) : ''}</span>
+      <div class="track-actions">${heart}</div>
+    </div>`;
+}
+
+function renderMix() {
+  const page = $('#mix-page');
+  if (!page) return;
+  const active = state.view === 'mix' && !state.playlist && !state.artist;
+  page.hidden = !active;
+  if (!active) return;
+  const list = $('#mix-list');
+  const status = $('#mix-status');
+  const playBtn = $('#mix-play');
+  const moreBtn = $('#mix-more');
+  if (!list) return;
+  const hasVk = Boolean(state.vk.hasToken) && !state.vk.blocked;
+  const all = state.mix.tracks;
+  const tracks = mixTracks();
+  if (playBtn) playBtn.disabled = !hasVk || !tracks.length || Boolean(state.mix.loading && !all.length);
+  if (moreBtn) {
+    moreBtn.hidden = !hasVk;
+    moreBtn.disabled = state.mix.loading || state.mix.empty || !all.length;
+    moreBtn.textContent = state.mix.loading && all.length ? 'Загружаю…' : '＋ Ещё треки';
+  }
+  if (status) {
+    if (!hasVk) status.textContent = '';
+    else if (state.mix.loading && !all.length) status.textContent = 'Собираю микс из ВК…';
+    else if (state.mix.loading) status.textContent = 'Прошу у ВК следующую порцию…';
+    else if (all.length) status.textContent = `${tracks.length} ${pluralTracks(tracks.length)}${state.mix.title ? ` · ${state.mix.title}` : ''}`;
+    else status.textContent = '';
+  }
+  if (!hasVk) {
+    if (state.vk.blocked) {
+      list.innerHTML = `<div class="empty-state"><strong>ВК закрыл доступ к музыке</strong><span>Восстановите доступ на сайте ВК — Микс заработает снова.</span><button class="secondary-button" id="mix-restore">Восстановить доступ</button></div>`;
+      $('#mix-restore')?.addEventListener('click', restoreVkAccess);
+    } else {
+      list.innerHTML = `<div class="empty-state"><strong>Микс — это новые треки из ВК</strong><span>Персональный поток: ВК подбирает песни под ваш вкус и подкидывает новые, пока вы слушаете. Войдите в ВК, как в официальном приложении — и он появится здесь.</span><button class="primary-button" id="mix-login">Подключить ВК</button></div>`;
+      $('#mix-login')?.addEventListener('click', openVkModal);
+    }
+    return;
+  }
+  if (!all.length) {
+    if (state.mix.loading) {
+      list.innerHTML = '<div class="loading-state"><div class="spinner"></div><span>Собираю микс…</span></div>';
+      return;
+    }
+    if (state.mix.error) {
+      list.innerHTML = `<div class="empty-state"><strong>Микс не загрузился</strong><span>${escapeHtml(state.mix.error)}</span><button class="secondary-button" id="mix-retry">Попробовать снова</button></div>`;
+      $('#mix-retry')?.addEventListener('click', () => loadMix({ reset: true }));
+      return;
+    }
+    list.innerHTML = '<div class="empty-state"><strong>Микс пуст</strong><span>ВК не прислал ни одного трека. Попробуйте собрать ещё раз чуть позже.</span><button class="secondary-button" id="mix-retry">Собрать ещё раз</button></div>';
+    $('#mix-retry')?.addEventListener('click', () => loadMix({ reset: true }));
+    return;
+  }
+  if (!tracks.length) {
+    list.innerHTML = `<div class="empty-state"><strong>Ничего не нашлось</strong><span>В миксе нет треков по запросу «${escapeHtml(state.search.trim())}»</span></div>`;
+    return;
+  }
+  list.innerHTML = tracks.map(mixRowMarkup).join('');
+}
+
+async function loadMix({ reset = false } = {}) {
+  if (state.mix.loading) return;
+  if (!state.vk.hasToken || state.vk.blocked) { renderMix(); return; }
+  if (reset) {
+    state.mix.tracks = [];
+    state.mix.nextAppend = 0;
+    state.mix.title = '';
+    state.mix.error = '';
+    state.mix.empty = false;
+  }
+  state.mix.loading = true;
+  state.mix.error = '';
+  if (state.view === 'mix') renderMix();
+  let result = null;
+  try {
+    result = await window.musicAPI.vkMix?.({
+      mixId: 'common',
+      append: state.mix.nextAppend,
+      count: 20,
+    });
+  } catch (error) {
+    result = { state: 'error', message: error?.message || String(error) };
+  }
+  state.mix.loading = false;
+  if (result?.state === 'ok') {
+    if (result.title) state.mix.title = result.title;
+    const known = new Set(state.mix.tracks.map((track) => track.id));
+    const fresh = (Array.isArray(result.tracks) ? result.tracks : []).filter((track) => track?.id && !known.has(track.id));
+    const nextAppend = Number(result.nextAppend);
+    state.mix.nextAppend = Number.isFinite(nextAppend) ? nextAppend : state.mix.nextAppend + 1;
+    state.mix.tracks.push(...fresh);
+    if (!fresh.length) state.mix.empty = true;
+    // Слушаем микс — дописываем порцию и в контекст, чтобы «следующий» пошёл
+    // по новым трекам, а не остановился на последнем.
+    if (fresh.length && state.contextTracks.some((track) => track.mix)) {
+      state.contextTracks.push(...fresh);
+      if (state.contextNatural.some((track) => track.mix)) state.contextNatural.push(...fresh);
+    }
+  } else if (result?.state === 'blocked') {
+    setVkUI({ blocked: true, restoreUrl: result.restoreUrl || null });
+    state.mix.error = result.message || 'ВК закрыл доступ к музыке этого аккаунта.';
+  } else if (result?.state === 'no-token') {
+    setVkUI({ hasToken: false });
+    state.mix.error = result.message || 'Войдите в ВК, чтобы слушать Микс.';
+  } else if (result?.state === 'no-android') {
+    state.mix.error = result.message || 'Микс работает после входа через приложение ВК.';
+  } else {
+    state.mix.error = result?.message || 'ВК не отдал микс — попробуйте ещё раз.';
+  }
+  if (state.view === 'mix') {
+    renderMix();
+    updateHeader(mixTracks());
+  }
+}
+
+async function cacheMixTrack(track) {
+  if (!track || track.cached || state.mix.caching === track.id) return Boolean(track?.cached);
+  state.mix.caching = track.id;
+  renderMix();
+  try {
+    const result = await window.musicAPI.vkMixTrack?.({
+      ownerId: track.ownerId,
+      audioId: track.audioId,
+      accessKey: track.accessKey,
+      artist: track.artist,
+      title: track.title,
+      streamUrl: track.streamUrl,
+    });
+    if (result?.state !== 'ok' || !result.url) {
+      showToast(result?.message || 'Не удалось загрузить трек из ВК.');
+      if (result?.state === 'blocked') setVkUI({ blocked: true, restoreUrl: result.restoreUrl || null });
+      return false;
+    }
+    track.url = result.url;
+    track.cached = true;
+    return true;
+  } catch (error) {
+    showToast(error?.message || 'Не удалось загрузить трек из ВК.');
+    return false;
+  } finally {
+    state.mix.caching = '';
+    if (state.view === 'mix') renderMix();
+  }
+}
+
+async function playMixTrack(id) {
+  const tracks = state.mix.tracks;
+  const track = tracks.find((item) => item.id === id);
+  if (!track) return;
+  if (state.current?.id === id && track.url) {
+    if (!audio.getAttribute('src')) { startTrack(track); return; }
+    if (audio.paused) { applyGain(track); audio.play().catch(() => {}); } else audio.pause();
+    return;
+  }
+  const ok = await cacheMixTrack(track);
+  if (!ok) return;
+  // Контекст — весь микс: «следующий» пойдёт по нему, а на конце ВК подкинет ещё.
+  state.contextTracks = [...tracks];
+  state.contextNatural = [...tracks];
+  state.contextShuffled = false;
+  startTrack(track);
+}
+
+function mixPlay() {
+  const tracks = mixTracks();
+  if (!tracks.length) { loadMix({ reset: true }); return; }
+  playMixTrack(tracks[0].id);
+}
+
+let mixContinuing = false;
+async function continueMix(auto = true) {
+  if (mixContinuing) return;
+  if (!state.vk.hasToken || state.vk.blocked) return;
+  mixContinuing = true;
+  const before = state.mix.tracks.length;
+  await loadMix();
+  mixContinuing = false;
+  if (state.mix.tracks.length > before) {
+    nextTrack(1, { auto });
+    return;
+  }
+  // ВК новых треков не дал — останавливаемся на последнем, как при повторе off.
+  audio.pause();
+  audio.currentTime = 0;
+  $('#toggle-play').textContent = '▶';
+  markPlayingRow();
+}
+
+async function saveMixTrack(id) {
+  const track = state.mix.tracks.find((item) => item.id === id);
+  if (!track || state.mix.saving) return;
+  if (!state.vk.hasToken) { openVkModal(); return; }
+  if (mixSavedTrack(track)) return;
+  state.mix.saving = id;
+  renderMix();
+  updateCurrentActions();
+  const result = await window.musicAPI.vkMixSave?.({
+    ownerId: track.ownerId,
+    audioId: track.audioId,
+    accessKey: track.accessKey,
+    artist: track.artist,
+    title: track.title,
+    streamUrl: track.streamUrl,
+    cover: track.cover,
+  }).catch((error) => ({ state: 'error', message: error?.message || String(error) }));
+  state.mix.saving = '';
+  if (result?.state !== 'ok') {
+    if (result?.state === 'blocked') setVkUI({ blocked: true, restoreUrl: result.restoreUrl || null });
+    showToast(result?.message || 'Не удалось сохранить трек.');
+    renderMix();
+    updateCurrentActions();
+    return;
+  }
+  await loadLibrary({ keepModal: true, keepMenu: true });
+  showToast(`«${track.title}» сохранена в «Мою музыку»`);
+  renderMix();
+  updateCurrentActions();
+}
+
+function bindMixEvents() {
+  const list = $('#mix-list');
+  list?.addEventListener('click', (event) => {
+    const play = event.target.closest('[data-mix-play]');
+    if (play) { playMixTrack(play.dataset.mixPlay); return; }
+    const save = event.target.closest('[data-mix-save]');
+    if (save) { saveMixTrack(save.dataset.mixSave); return; }
+    const row = event.target.closest('[data-track-id]');
+    if (row) playMixTrack(row.dataset.trackId);
+  });
+  $('#mix-play')?.addEventListener('click', mixPlay);
+  $('#mix-more')?.addEventListener('click', () => loadMix());
 }
 
 // ---- Плейлисты: быстрое добавление «как в ВК» --------------------------------
@@ -5874,6 +6263,7 @@ bindInfiniteTracks();
 bindPlaylistEvents();
 bindPlaylistMenuEvents();
 bindCurrentActions();
+bindMixEvents();
 bindCoverMenuEvents();
 setCurrentArt(null, null);
 window.musicAPI.getSettings().then(({ libraryPath }) => loadLibrary(libraryPath));
