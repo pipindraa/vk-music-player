@@ -72,7 +72,6 @@ const state = {
   // сеанса: ссылки ВК временные, при новом запуске микс собирается заново.
   mix: {
     tracks: [],
-    nextAppend: 0,
     title: '',
     loading: false,
     caching: '',
@@ -2987,6 +2986,8 @@ function startTrack(track) {
   markPlayingRow();
   rebuildQueue();
   queueCoverPrefetch([track]);
+  // Микс бесконечный: свободные треки в запасе просим заранее.
+  if (track.mix) prefetchMix();
 }
 
 // Вернуть в центральную панель последний трек, но не включать его: человек
@@ -4446,7 +4447,9 @@ function setVkUI(patch = {}) {
     label.textContent = state.vk.syncing
       ? 'Синхронизация…'
       : (state.vk.hasAndroid ? 'Подключён · приложение ВК' : 'Подключён');
-    connect.title = 'Выйти из ВК';
+    // Шестерёнка открывает окно ВК с данными аккаунта и кнопкой «Выйти из ВК»:
+    // случайный клик не должен молча выкидывать из аккаунта.
+    connect.title = 'Аккаунт ВК';
     connect.disabled = state.vk.syncing;
     sync.textContent = 'Синхронизировать';
     sync.disabled = state.vk.syncing;
@@ -4486,6 +4489,18 @@ function openVkModal() {
   const modal = $('#vk-modal');
   if (!modal) return;
   modal.hidden = false;
+  const title = $('#vk-modal-title');
+  if (title) title.textContent = state.vk.hasToken ? 'ВКонтакте' : 'Подключить «Мою музыку»';
+  // Аккаунт, в который уже вошли: показываем его отдельной строкой, а выход
+  // прячем за кнопкой с подтверждением — так из ВК не выкинет случайно.
+  const accountRow = $('#vk-account-row');
+  const accountState = $('#vk-account-state');
+  if (accountRow) accountRow.hidden = !state.vk.hasToken;
+  if (accountState) {
+    accountState.textContent = state.vk.hasAndroid
+      ? 'Вход как в официальном приложении ВК. Сессия сохраняется после обновлений.'
+      : 'Вход через сайт ВК. Сессия сохраняется после обновлений.';
+  }
   const status = $('#vk-modal-status');
   status.className = 'modal-status';
   status.textContent = state.vk.hasToken
@@ -4551,6 +4566,16 @@ async function startVkLogin() {
 }
 
 async function logoutVk() {
+  // Выход — только осознанно: сначала спрашиваем, потом забываем вход.
+  if (state.vk.hasToken) {
+    const ok = await confirmDialog({
+      title: 'Выйти из ВК?',
+      text: 'Плеер забудет вход в ВК. Микс и синхронизация перестанут работать, пока не войдёте снова.',
+      confirm: 'Выйти из ВК',
+      cancel: 'Остаться',
+    });
+    if (!ok) return;
+  }
   await window.musicAPI.vkLogout?.();
   setVkUI({
     hasToken: false,
@@ -4947,13 +4972,14 @@ async function recheckVkAccess() {
 
 function bindVkEvents() {
   window.addEventListener('focus', recheckVkAccess);
-  // Шестерёнка: заблокирован — восстановление доступа, без сессии — вход,
-  // с сессией — выход из ВК.
+  // Шестерёнка: заблокирован — восстановление доступа, иначе — окно ВК.
+  // С активной сессией там строка аккаунта и отдельная кнопка «Выйти из ВК»
+  // с подтверждением: клик по шестерёнке больше не выкидывает из ВК.
   $('#vk-connect')?.addEventListener('click', () => {
     if (state.vk.blocked) { restoreVkAccess(); return; }
-    if (state.vk.hasToken) logoutVk();
-    else openVkModal();
+    openVkModal();
   });
+  $('#vk-account-logout')?.addEventListener('click', logoutVk);
   // Одна кнопка: без токена открывает подключение, с токеном — список подборок
   // и запуск синхронизации.
   $('#vk-sync')?.addEventListener('click', () => {
@@ -5133,7 +5159,6 @@ async function initVk() {
 
 function resetMixState() {
   state.mix.tracks = [];
-  state.mix.nextAppend = 0;
   state.mix.title = '';
   state.mix.loading = false;
   state.mix.caching = '';
@@ -5208,7 +5233,9 @@ function renderMix() {
   if (moreBtn) {
     moreBtn.hidden = !hasVk;
     moreBtn.disabled = state.mix.loading || state.mix.empty || !all.length;
-    moreBtn.textContent = state.mix.loading && all.length ? 'Загружаю…' : '＋ Ещё треки';
+    moreBtn.textContent = state.mix.loading && all.length
+      ? 'Загружаю…'
+      : state.mix.empty ? 'Треки закончились' : '＋ Ещё треки';
   }
   if (status) {
     if (!hasVk) status.textContent = '';
@@ -5248,12 +5275,25 @@ function renderMix() {
   list.innerHTML = tracks.map(mixRowMarkup).join('');
 }
 
+// Сколько новых треков добираем за один заход и сколько порций для этого
+// просим. ВК отдаёт общий микс по 2–3 трека на вызов, сколько бы ни просили
+// в count, а append 2+ отвечает «internal error». Зато повторные вызовы с
+// append 0 и 1 каждый раз дают свежие треки — поэтому берём несколько порций
+// подряд и показываем треки сразу, как только они пришли.
+const MIX_LOAD_TARGET = 12;
+const MIX_LOAD_CALLS = 6;
+let mixLoadPromise = null;
+
 async function loadMix({ reset = false } = {}) {
-  if (state.mix.loading) return;
+  if (mixLoadPromise) return mixLoadPromise;
+  mixLoadPromise = loadMixPortions({ reset }).catch(() => {}).finally(() => { mixLoadPromise = null; });
+  return mixLoadPromise;
+}
+
+async function loadMixPortions({ reset = false } = {}) {
   if (!state.vk.hasToken || state.vk.blocked) { renderMix(); return; }
   if (reset) {
     state.mix.tracks = [];
-    state.mix.nextAppend = 0;
     state.mix.title = '';
     state.mix.error = '';
     state.mix.empty = false;
@@ -5261,46 +5301,82 @@ async function loadMix({ reset = false } = {}) {
   state.mix.loading = true;
   state.mix.error = '';
   if (state.view === 'mix') renderMix();
-  let result = null;
-  try {
-    result = await window.musicAPI.vkMix?.({
-      mixId: 'common',
-      append: state.mix.nextAppend,
-      count: 20,
-    });
-  } catch (error) {
-    result = { state: 'error', message: error?.message || String(error) };
+  const known = new Set(state.mix.tracks.map((track) => track.id));
+  let added = 0;
+  let calls = 0;
+  let last = null;
+  while (calls < MIX_LOAD_CALLS && added < MIX_LOAD_TARGET) {
+    // Рабочие номера порций общего микса: 0, 1, 0, 1, …
+    const append = calls % 2;
+    calls += 1;
+    let result = null;
+    try {
+      result = await window.musicAPI.vkMix?.({
+        mixId: 'common',
+        append,
+        count: 20,
+        withTitle: reset && calls === 1,
+      });
+    } catch (error) {
+      result = { state: 'error', message: error?.message || String(error) };
+    }
+    last = result;
+    if (result?.state === 'ok') {
+      if (result.title) state.mix.title = result.title;
+      const fresh = (Array.isArray(result.tracks) ? result.tracks : [])
+        .filter((track) => track?.id && !known.has(track.id));
+      for (const track of fresh) known.add(track.id);
+      if (!fresh.length) { last = { state: 'ok', empty: true }; break; }
+      added += fresh.length;
+      state.mix.tracks.push(...fresh);
+      // Слушаем микс — дописываем порцию и в контекст, чтобы «следующий» пошёл
+      // по новым трекам, а не остановился на последнем.
+      if (state.contextTracks.some((track) => track.mix)) {
+        state.contextTracks.push(...fresh);
+        if (state.contextNatural.some((track) => track.mix)) state.contextNatural.push(...fresh);
+      }
+      if (state.view === 'mix') {
+        renderMix();
+        updateHeader(mixTracks());
+      }
+    } else {
+      break;
+    }
   }
   state.mix.loading = false;
-  if (result?.state === 'ok') {
-    if (result.title) state.mix.title = result.title;
-    const known = new Set(state.mix.tracks.map((track) => track.id));
-    const fresh = (Array.isArray(result.tracks) ? result.tracks : []).filter((track) => track?.id && !known.has(track.id));
-    const nextAppend = Number(result.nextAppend);
-    state.mix.nextAppend = Number.isFinite(nextAppend) ? nextAppend : state.mix.nextAppend + 1;
-    state.mix.tracks.push(...fresh);
-    if (!fresh.length) state.mix.empty = true;
-    // Слушаем микс — дописываем порцию и в контекст, чтобы «следующий» пошёл
-    // по новым трекам, а не остановился на последнем.
-    if (fresh.length && state.contextTracks.some((track) => track.mix)) {
-      state.contextTracks.push(...fresh);
-      if (state.contextNatural.some((track) => track.mix)) state.contextNatural.push(...fresh);
+  if (!last || last.state === 'ok') {
+    if (last?.empty) {
+      // Закончились треки, только если ВК не дал ни одного нового за весь
+      // заход и показать нечего; иначе просто говорим, что новых нет.
+      if (!state.mix.tracks.length) state.mix.empty = true;
+      else showToast('ВК не прислал новых треков — попробуйте ещё раз');
     }
-  } else if (result?.state === 'blocked') {
-    setVkUI({ blocked: true, restoreUrl: result.restoreUrl || null });
-    state.mix.error = result.message || 'ВК закрыл доступ к музыке этого аккаунта.';
-  } else if (result?.state === 'no-token') {
+  } else if (last.state === 'blocked') {
+    setVkUI({ blocked: true, restoreUrl: last.restoreUrl || null });
+    state.mix.error = last.message || 'ВК закрыл доступ к музыке этого аккаунта.';
+  } else if (last.state === 'no-token') {
     setVkUI({ hasToken: false });
-    state.mix.error = result.message || 'Войдите в ВК, чтобы слушать Микс.';
-  } else if (result?.state === 'no-android') {
-    state.mix.error = result.message || 'Микс работает после входа через приложение ВК.';
+    state.mix.error = last.message || 'Войдите в ВК, чтобы слушать Микс.';
+  } else if (last.state === 'no-android') {
+    state.mix.error = last.message || 'Микс работает после входа через приложение ВК.';
   } else {
-    state.mix.error = result?.message || 'ВК не отдал микс — попробуйте ещё раз.';
+    state.mix.error = last.message || 'ВК не отдал микс — попробуйте ещё раз.';
   }
   if (state.view === 'mix') {
     renderMix();
     updateHeader(mixTracks());
   }
+}
+
+// Микс играет без пауз: когда до конца очереди остаётся пара треков, заранее
+// просим у ВК следующую порцию — пока играет текущий.
+function prefetchMix() {
+  if (!state.vk.hasToken || state.vk.blocked) return;
+  if (!state.mix.tracks.length || state.mix.loading || state.mix.empty || state.mix.error) return;
+  const source = state.contextTracks.some((track) => track.mix) ? state.contextTracks : state.mix.tracks;
+  const index = source.findIndex((track) => track.id === state.current?.id);
+  if (index === -1) return;
+  if (source.length - 1 - index <= 3) loadMix();
 }
 
 async function cacheMixTrack(track) {
@@ -5366,6 +5442,12 @@ async function continueMix(auto = true) {
   await loadMix();
   mixContinuing = false;
   if (state.mix.tracks.length > before) {
+    // Трек мог играть и вне контекста микса — тогда продолжаем по миксу.
+    if (!state.contextTracks.some((track) => track.mix)) {
+      state.contextTracks = [...state.mix.tracks];
+      state.contextNatural = [...state.mix.tracks];
+      state.contextShuffled = false;
+    }
     nextTrack(1, { auto });
     return;
   }

@@ -263,5 +263,5 @@ test('VK Микс 0.9.39: раздел «Микс» в меню, официал�
 
   // Новый модуль попадёт в установщик.
   assert.ok(pkg.build.files.includes('vk-mix.js'));
-  assert.equal(pkg.version, '0.9.40');
+  assert.equal(pkg.version, '0.9.41');
 });

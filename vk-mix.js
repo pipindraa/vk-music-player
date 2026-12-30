@@ -14,6 +14,12 @@
 // каталожного пакета audio_stream_mixes. `append` — номер порции потока:
 // порции бесконечные, пока ВК их отдаёт.
 //
+// Проверено на живом ВК: общий микс приходит очень мелкими порциями по 2–3
+// трека, сколько бы ни просили в count, а append 2 и дальше отвечает
+// «internal error». Зато каждый повторный вызов (append 0 или 1) отдаёт новую
+// порцию свежих треков. Поэтому плеер сам собирает горсть из нескольких
+// порций подряд (см. loadMix в renderer.js).
+//
 // Ссылки на треки в ответе временные, а поле url часто указывает на HLS
 // (.m3u8), который Chromium не играет. Поэтому берём прямой mp3/aac из
 // audio_streams, скачиваем трек в кэш (userData/mix-cache) и уже оттуда
@@ -116,12 +122,18 @@ function normalizeMixAudios(response) {
 
 // Заголовок микса из getStreamMixSettings. ВК отдаёт либо { settings: {...} },
 // либо пустой массив — это не поломка, а «без настроек».
+// ВК иногда отдаёт вместо названия микса подпись служебной кнопки настройки
+// («Настроить VK Микс») — показывать её как заголовок странно, считаем, что
+// названия нет.
+const SERVICE_MIX_TITLES = new Set(['настроить vk микс', 'configure vk mix']);
+
 function mixTitleOf(response) {
   if (!response || typeof response !== 'object' || Array.isArray(response)) return '';
   const settings = response.settings && typeof response.settings === 'object' && !Array.isArray(response.settings)
     ? response.settings
     : response;
-  return String(settings?.title || '').trim();
+  const title = String(settings?.title || '').trim();
+  return SERVICE_MIX_TITLES.has(title.toLocaleLowerCase()) ? '' : title;
 }
 
 // Трек из renderer обратно в главный процесс: только числа и строки, никаких
@@ -148,12 +160,16 @@ function normalizeMixPayload(payload) {
 }
 
 class VkMix {
-  constructor({ token = '', deviceId = '', libraryRoot = '', userDataDir = '', fetchImpl = null, apiCall = null } = {}) {
+  constructor({ token = '', deviceId = '', libraryRoot = '', userDataDir = '', fetchImpl = null, fileFetch = null, apiCall = null } = {}) {
     this.token = token;
     this.deviceId = deviceId;
     this.libraryRoot = libraryRoot || '';
     this.userDataDir = userDataDir || '';
     this.fetchImpl = typeof fetchImpl === 'function' ? fetchImpl : null;
+    // Запасной загрузчик файлов (session.fetch Chromium). Обычный fetch из
+    // Node качает ссылки VK напрямую, но если конкретный CDN его не пускает —
+    // пробуем через сетевой стек Chromium.
+    this.fileFetch = typeof fileFetch === 'function' ? fileFetch : null;
     // Подмена вызова API для тестов; в приложении — androidApiCall.
     this.apiCall = typeof apiCall === 'function' ? apiCall : null;
   }
@@ -179,13 +195,16 @@ class VkMix {
   }
 
   // Одна порция потока. append — номер порции (0, 1, 2, ...), nextAppend —
-  // что просить в следующий раз.
+  // что просить в следующий раз. Заголовок — украшение: просим его
+  // параллельно с порцией, чтобы не ждать лишние пару секунд до первых треков.
   async fetchPortion({ mixId = MIX_ID, append = 0, count = MIX_COUNT, withTitle = false } = {}) {
     const id = String(mixId || MIX_ID).trim() || MIX_ID;
     const index = Math.max(0, Math.floor(Number(append) || 0));
     const limit = Math.min(MIX_MAX_COUNT, Math.max(1, Math.floor(Number(count) || MIX_COUNT)));
-    const title = withTitle ? await this.fetchTitle(id) : '';
-    const response = await this.call('audio.getStreamMixAudios', { mix_id: id, append: index, count: limit });
+    const [title, response] = await Promise.all([
+      withTitle ? this.fetchTitle(id) : '',
+      this.call('audio.getStreamMixAudios', { mix_id: id, append: index, count: limit }),
+    ]);
     const tracks = normalizeMixAudios(response);
     return { mixId: id, append: index, nextAppend: index + 1, title, tracks };
   }
@@ -202,12 +221,12 @@ class VkMix {
     return hit?.streamUrl || '';
   }
 
-  async fetchToFile(url, target) {
+  async #fetchOnce(url, target, fetchImpl) {
     const headers = { ...ANDROID_HEADERS, referer: 'https://vk.com/', origin: 'https://vk.com' };
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), DOWNLOAD_TIMEOUT_MS);
     try {
-      const response = await (this.fetchImpl || fetch)(url, { headers, signal: controller.signal });
+      const response = await fetchImpl(url, { headers, signal: controller.signal });
       if (!response.ok) throw new Error(`ВК ответил ${response.status} на ссылку трека.`);
       const buffer = Buffer.from(await response.arrayBuffer());
       if (buffer.length < MIN_AUDIO_BYTES) throw new Error('ВК отдал слишком маленький файл — ссылка устарела.');
@@ -221,12 +240,27 @@ class VkMix {
         await fs.rm(tmp, { force: true }).catch(() => {});
       }
       return buffer.length;
-    } catch (error) {
-      if (error?.name === 'AbortError') throw new Error('ВК не ответил вовремя — попробуйте ещё раз.');
-      throw error;
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  // Скачивание файла. Обычный fetch из Node не зависит от CORS и качает ссылки
+  // VK напрямую; если CDN его не пустил (редко), повторяем через Chromium.
+  async fetchToFile(url, target) {
+    const fetchers = [this.fetchImpl || fetch];
+    if (this.fileFetch && this.fileFetch !== this.fetchImpl) fetchers.push(this.fileFetch);
+    let lastError = null;
+    for (const fetchImpl of fetchers) {
+      try {
+        return await this.#fetchOnce(url, target, fetchImpl);
+      } catch (error) {
+        lastError = error;
+        if (error?.name === 'AbortError') break;
+      }
+    }
+    if (lastError?.name === 'AbortError') throw new Error('ВК не ответил вовремя — попробуйте ещё раз.');
+    throw lastError || new Error('Не удалось скачать трек из ВК.');
   }
 
   // Скачать трек: сначала по ссылке из порции; если она истекла или ВК не дал

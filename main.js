@@ -828,7 +828,8 @@ async function runMixTask(task) {
     deviceId: resolved.deviceId || '',
     libraryRoot: normalizeLibraryRoot(settings.libraryPath),
     userDataDir: app.getPath('userData'),
-    fetchImpl: isSession ? vkLogin.httpFetch : null,
+    // Файлы качаем обычным fetch из Node; Chromium — только запасной путь.
+    fileFetch: isSession ? vkLogin.httpFetch : null,
     apiCall,
   });
   const attempt = async () => {
@@ -860,11 +861,14 @@ async function runMixTask(task) {
 }
 
 ipcMain.handle('vk:mix', async (_event, payload = {}) => {
+  const append = Math.max(0, Math.floor(Number(payload?.append) || 0));
   const result = await runMixTask((mix) => mix.fetchPortion({
     mixId: payload?.mixId || 'common',
-    append: payload?.append,
+    append,
     count: payload?.count,
-    withTitle: !Number(payload?.append),
+    // Заголовок микса просим, только когда renderer явно попросил (первый
+    // заход после сброса), а не на каждой порции.
+    withTitle: payload?.withTitle === undefined ? !append : Boolean(payload.withTitle),
   }));
   return result?.state ? result : { state: 'ok', ...result };
 });

@@ -1215,6 +1215,14 @@ body.mini .current-action svg { width:14px; height:14px; }
 .mix-row.mix-loading .row-play { opacity:.7; }
 .mix-row .track-action:disabled { opacity:.65; cursor:default; }
 
+/* ---- Аккаунт ВК в окне входа ------------------------------------------- */
+.vk-account-row { display:flex; align-items:center; justify-content:space-between; gap:12px; margin:4px 0 12px; padding:12px 14px; border:1px solid var(--line); border-radius:12px; background:#ffffff08; }
+.vk-account-row[hidden] { display:none; }
+.vk-account-text { display:grid; gap:2px; min-width:0; }
+.vk-account-text strong { font-size:14px; }
+.vk-account-text span { color:var(--muted); font-size:12px; }
+.vk-account-logout { flex:0 0 auto; }
+
 /* ---- Вход как в официальном приложении ВК ------------------------------ */
 .vk-android-form { display:grid; gap:10px; margin:14px 0 10px; }
 .vk-android-form .modal-field { margin:0; }
