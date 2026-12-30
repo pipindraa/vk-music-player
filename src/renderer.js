@@ -5396,6 +5396,10 @@ async function saveMixTrack(id) {
   state.mix.saving = '';
   if (result?.state !== 'ok') {
     if (result?.state === 'blocked') setVkUI({ blocked: true, restoreUrl: result.restoreUrl || null });
+    if (result?.state === 'no-token') {
+      setVkUI({ hasToken: false, hasSession: false, hasAndroid: false, blocked: false, status: '' });
+      resetMixState();
+    }
     showToast(result?.message || 'Не удалось сохранить трек.');
     renderMix();
     updateCurrentActions();

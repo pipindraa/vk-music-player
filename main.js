@@ -7,7 +7,7 @@ const { pathToFileURL } = require('node:url');
 const { autoUpdater } = require('electron-updater');
 const { scanLibrary, parseFilename } = require('./music-library');
 const { songKey } = require('./clean-names');
-const { VkSync } = require('./vk-sync');
+const { VkSync, callApi } = require('./vk-sync');
 const { VkLogin, probeToken } = require('./vk-login');
 const { VkAndroidLogin, probeAndroidToken, ANDROID_UA } = require('./vk-android');
 const { CoverCache } = require('./covers');
@@ -46,6 +46,15 @@ let vkLogin = null;
 // Вход как в официальном Android-приложении (логин + пароль): даёт «родной»
 // токен, который ВК не принимает за сторонний клиент.
 let vkAndroid = null;
+// Инициализация авторизации должна завершиться до первого settings:get.
+// Иначе после перезапуска/обновления renderer успевал увидеть «Не подключён»,
+// пока vk-android.json ещё читался с диска.
+let vkAndroidReady = Promise.resolve();
+
+async function waitVkAndroid() {
+  await vkAndroidReady.catch(() => {});
+  return vkAndroid;
+}
 
 autoUpdater.autoDownload = false;
 autoUpdater.autoInstallOnAppQuit = true;
@@ -149,6 +158,7 @@ async function readVkToken() {
 // замораживает музыку. Сессия сайта осталась запасной, чтобы после обновления
 // старый вход не пропал.
 async function resolveVkToken({ force = false } = {}) {
+  await waitVkAndroid();
   if (vkAndroid?.hasToken()) {
     const native = await vkAndroid.ensureToken({ force });
     if (native.ok) {
@@ -486,6 +496,7 @@ function createWindow() {
 }
 
 ipcMain.handle('settings:get', async () => {
+  await waitVkAndroid();
   const settings = await readSettings();
   const fileToken = await readVkToken();
   const sessionState = vkLogin ? await vkLogin.restore() : 'empty';
@@ -789,9 +800,9 @@ ipcMain.handle('vk:sync-covers', async () => runVkSync({ downloadFiles: false, c
 // device_id), порции треков по номеру append. Ссылки ВК временные, поэтому
 // трек сначала качается в кэш плеера, а «сохранить» кладёт файл в «Мою музыку».
 
-// Один вход для всех запросов микса: проверяем, что вход именно через
-// приложение ВК (веб-токен сайта Микс не отдаёт), и один раз обновляем токен,
-// если ВК ответил «authorization failed».
+// Один вход для всех запросов микса. Основной путь — Android-токен, но VK Mix
+// также работает с уже сохранённой веб-сессией: пользователь не обязан заново
+// вводить пароль только ради раздела «Микс».
 async function runMixTask(task) {
   const resolved = await resolveVkToken();
   if (!resolved.token) {
@@ -804,18 +815,21 @@ async function runMixTask(task) {
     }
     return { state: 'no-token', message: 'Войдите в ВК, чтобы слушать Микс.' };
   }
-  if (resolved.source !== 'android' || !resolved.deviceId) {
-    return {
-      state: 'no-android',
-      message: 'Микс работает после входа через приложение ВК: «Подключить ВК» → телефон или email и пароль.',
-    };
-  }
   const settings = await readSettings();
+  const isAndroid = resolved.source === 'android' && resolved.deviceId;
+  const isSession = resolved.source === 'session' && typeof vkLogin?.httpFetch === 'function';
+  // Веб-сессия ходит тем же web.api.vk.ru/v5.289, что и синхронизация.
+  // Android-режим оставляем на androidApiCall из vk-mix.js.
+  const apiCall = isAndroid
+    ? null
+    : (method, params) => callApi(method, params, resolved.token, undefined, null, isSession ? vkLogin.httpFetch : null);
   const mix = new VkMix({
     token: resolved.token,
-    deviceId: resolved.deviceId,
+    deviceId: resolved.deviceId || '',
     libraryRoot: normalizeLibraryRoot(settings.libraryPath),
     userDataDir: app.getPath('userData'),
+    fetchImpl: isSession ? vkLogin.httpFetch : null,
+    apiCall,
   });
   const attempt = async () => {
     try {
@@ -826,9 +840,14 @@ async function runMixTask(task) {
   };
   let outcome = await attempt();
   if (outcome.error && outcome.error.code === 5 && !outcome.error.blocked) {
-    const fresh = await vkAndroid.ensureToken({ force: true }).catch(() => null);
+    let fresh = null;
+    if (isAndroid) fresh = await vkAndroid.ensureToken({ force: true }).catch(() => null);
+    else if (isSession) fresh = await vkLogin.ensureToken({ force: true }).catch(() => null);
     if (fresh?.ok) {
       mix.token = fresh.token;
+      if (!isAndroid) {
+        mix.apiCall = (method, params) => callApi(method, params, fresh.token, undefined, null, isSession ? vkLogin.httpFetch : null);
+      }
       outcome = await attempt();
     }
   }
@@ -840,12 +859,15 @@ async function runMixTask(task) {
   return { state: 'error', message: error?.message || String(error), code: error?.code ?? null };
 }
 
-ipcMain.handle('vk:mix', async (_event, payload = {}) => runMixTask((mix) => mix.fetchPortion({
-  mixId: payload?.mixId || 'common',
-  append: payload?.append,
-  count: payload?.count,
-  withTitle: !Number(payload?.append),
-})));
+ipcMain.handle('vk:mix', async (_event, payload = {}) => {
+  const result = await runMixTask((mix) => mix.fetchPortion({
+    mixId: payload?.mixId || 'common',
+    append: payload?.append,
+    count: payload?.count,
+    withTitle: !Number(payload?.append),
+  }));
+  return result?.state ? result : { state: 'ok', ...result };
+});
 
 // Трек для прослушивания: скачать в кэш плеера и отдать file:// ссылку.
 ipcMain.handle('vk:mix-track', async (_event, payload = {}) => {
@@ -1536,7 +1558,8 @@ app.whenReady().then(() => {
       }
     },
   });
-  vkAndroid.init().catch(() => {});
+  vkAndroidReady = vkAndroid.init();
+  vkAndroidReady.catch(() => {});
 
   protocol.handle('cover', (request) => {
     const url = new URL(request.url);

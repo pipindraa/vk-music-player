@@ -223,10 +223,11 @@ test('VK Микс 0.9.39: раздел «Микс» в меню, официал�
   assert.match(html, /id="mix-more"/);
   assert.match(css, /\.mix-page/);
 
-  // Главный процесс: только Android-вход (веб-токен сайта микс не отдаёт),
+  // Главный процесс: Android-вход и сохранённая веб-сессия поддерживаются,
   // один повтор при ошибке 5, сохранение в «Мою музыку» и сброс кэша сканов.
   assert.match(main, /const \{ VkMix, normalizeMixPayload \} = require\('\.\/vk-mix'\)/);
-  assert.match(main, /resolved\.source !== 'android'/);
+  assert.match(main, /const isSession = resolved\.source === 'session'/);
+  assert.match(main, /const apiCall = isAndroid/);
   assert.match(main, /ipcMain\.handle\('vk:mix'/);
   assert.match(main, /ipcMain\.handle\('vk:mix-track'/);
   assert.match(main, /ipcMain\.handle\('vk:mix-save'/);
@@ -262,5 +263,5 @@ test('VK Микс 0.9.39: раздел «Микс» в меню, официал�
 
   // Новый модуль попадёт в установщик.
   assert.ok(pkg.build.files.includes('vk-mix.js'));
-  assert.equal(pkg.version, '0.9.39');
+  assert.equal(pkg.version, '0.9.40');
 });
