@@ -881,13 +881,16 @@ ipcMain.handle('vk:mix-track', async (_event, payload = {}) => {
 });
 
 // Сохранить трек в «Мою музыку»: файл ляжет в библиотеку, ключ — в my-music.json.
+// С myMusic: false файл тоже скачивается в библиотеку, но в «Мою музыку» не
+// записывается — так трек из Микса кладут только в плейлист.
 ipcMain.handle('vk:mix-save', async (_event, payload = {}) => {
   const settings = await readSettings();
   const root = normalizeLibraryRoot(settings.libraryPath);
   if (!root) return { state: 'no-folder', message: 'Сначала выберите папку с музыкой.' };
   const track = normalizeMixPayload(payload);
   if (!track) return { state: 'error', message: 'Некорректный трек.' };
-  const result = await runMixTask((mix) => mix.downloadTrack(track));
+  const myMusic = payload?.myMusic !== false;
+  const result = await runMixTask((mix) => mix.downloadTrack(track, { addToMyMusic: myMusic }));
   if (result?.state === 'ok') {
     libraryScanCache = { at: 0, path: '', library: null };
     // Обложка из ВК — в общий кэш, чтобы сохранённый трек сразу был с картинкой.

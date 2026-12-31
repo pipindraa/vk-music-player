@@ -258,10 +258,12 @@ test('VK Микс 0.9.39: раздел «Микс» в меню, официал�
   assert.match(renderer, /function mixSavedTrack\(/);
   assert.match(renderer, /state\.view === 'mix'\) openMix\(\)/);
   assert.match(renderer, /if \(track\.mix\) \{[\s\S]*?saveMixTrack\(track\.id\)/);
-  // Трек Микса без файла в библиотеке не уходит в плейлист до сохранения.
-  assert.match(renderer, /addButton\.disabled = !track \|\| isMix/);
+  // С 0.9.42 трек Микса тоже уходит в плейлист (файл при этом скачивается в
+  // библиотеку, но в «Мою музыку» не записывается): кнопка не блокируется.
+  assert.match(renderer, /addButton\.disabled = !track;/);
+  assert.doesNotMatch(renderer, /addButton\.disabled = !track \|\| isMix/);
 
   // Новый модуль попадёт в установщик.
   assert.ok(pkg.build.files.includes('vk-mix.js'));
-  assert.equal(pkg.version, '0.9.41');
+  assert.equal(pkg.version, '0.9.42');
 });

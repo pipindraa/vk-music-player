@@ -81,7 +81,7 @@ test('0.9.41: Микс собирает горсть из нескольких �
   // Бесконечный поток без пауз: следующая порция просится заранее, пока играет
   // предпоследние треки, и continueMix дожидается уже идущей загрузки.
   assert.match(renderer, /function prefetchMix\(/);
-  assert.match(renderer, /if \(track\.mix\) prefetchMix\(\);/);
+  assert.match(renderer, /if \(track\.mix\) \{\s*prefetchMix\(\);\s*prefetchMixAudio\(\);\s*\}/);
   assert.match(renderer, /let mixLoadPromise = null;/);
   assert.match(renderer, /if \(mixLoadPromise\) return mixLoadPromise;/);
   assert.match(renderer, /function loadMixPortions\(/);

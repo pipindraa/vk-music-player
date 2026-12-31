@@ -68,6 +68,8 @@ const state = {
   },
   // Открытое меню «Добавить в плейлист» у кнопки «＋».
   playlistMenu: null,
+  // Курсор переключений Микса: id трека, который играет или вот-вот начнёт.
+  mixCursor: '',
   // VK Микс: порции новых треков из ВК. Живут только в памяти на время
   // сеанса: ссылки ВК временные, при новом запуске микс собирается заново.
   mix: {
@@ -2962,6 +2964,10 @@ function playFromQueue(id) {
 function startTrack(track) {
   if (!track) return;
   if (track.mix && !track.url) { playMixTrack(track.id); return; }
+  // Любое переключение отменяет незавершённые «доезжающие» переключения микса.
+  mixPlaySeq += 1;
+  // Курсор переключений: у трека микса — его id, у обычного — пусто.
+  state.mixCursor = track.mix ? track.id : '';
   state.current = track;
   audio.src = track.url;
   applyGain(track, true);
@@ -2987,7 +2993,10 @@ function startTrack(track) {
   rebuildQueue();
   queueCoverPrefetch([track]);
   // Микс бесконечный: свободные треки в запасе просим заранее.
-  if (track.mix) prefetchMix();
+  if (track.mix) {
+    prefetchMix();
+    prefetchMixAudio();
+  }
 }
 
 // Вернуть в центральную панель последний трек, но не включать его: человек
@@ -3025,28 +3034,37 @@ function updateCurrentActions() {
   const addButton = $('#current-add-playlist');
   const myButton = $('#current-toggle-my-music');
   const isMix = Boolean(track?.mix);
-  // У трека Микса нет файла в библиотеке, пока его не сохранили: «В плейлист»
-  // заработает только после сохранения, а сердечко скачивает трек в «Мою музыку».
+  // «В плейлист» работает и для трека Микса: файл при добавлении скачается в
+  // библиотеку сам, а в раздел «Моя музыка» трек не попадёт.
   if (addButton) {
-    addButton.disabled = !track || isMix;
+    addButton.disabled = !track;
     addButton.title = isMix
-      ? 'Сначала сохраните трек в «Мою музыку» — тогда его можно добавить в плейлист'
+      ? 'Добавить в плейлист (если трека ещё нет в библиотеке, файл скачается)'
       : 'Добавить в плейлист';
   }
   if (!myButton) return;
   if (isMix) {
+    // Сердечко у трека Микса — тот же переключатель «Моей музыки», что и у
+    // остальных: сохранил → можно убрать (файл останется в библиотеке).
     const saved = mixSavedTrack(track);
+    const hasFile = Boolean(saved) || mixHasFile(track);
     const saving = state.mix.saving === track.id;
-    myButton.disabled = Boolean(saved) || saving;
+    myButton.disabled = saving;
     myButton.classList.toggle('in', Boolean(saved));
-    myButton.title = saved
-      ? 'Уже в «Моей музыке»'
-      : saving
-        ? 'Скачиваю трек из ВК…'
-        : 'Скачать трек из ВК и добавить в «Мою музыку»';
+    myButton.title = saving
+      ? 'Сохраняю трек в библиотеку…'
+      : saved
+        ? 'Убрать из «Моей музыки» (файл останется)'
+        : hasFile
+          ? 'Добавить в «Мою музыку» (файл уже в библиотеке)'
+          : 'Скачать трек из ВК и добавить в «Мою музыку»';
     myButton.setAttribute('aria-label', myButton.title);
     const mixLabel = myButton.querySelector('.current-action-label');
-    if (mixLabel) mixLabel.textContent = saved ? 'В «Моей музыке»' : saving ? 'Скачиваю…' : 'Сохранить в библиотеку';
+    if (mixLabel) {
+      mixLabel.textContent = saving
+        ? 'Сохраняю…'
+        : saved ? 'В «Моей музыке»' : hasFile ? 'В «Мою музыку»' : 'Сохранить в библиотеку';
+    }
     return;
   }
   const fromVk = track?.inVkOrder === true;
@@ -3110,19 +3128,16 @@ async function toggleTrackMyMusic(id) {
 function bindCurrentActions() {
   $('#current-add-playlist')?.addEventListener('click', (event) => {
     if (!state.current) return;
-    if (state.current.mix) {
-      showToast('Сначала сохраните трек в «Мою музыку» — тогда его можно добавить в плейлист');
-      return;
-    }
+    // Трек Микса тоже можно положить в плейлист: openPlaylistMenu найдёт его
+    // среди треков микса, а при добавлении файл скачается в библиотеку.
     openPlaylistMenu({ trackIds: [state.current.id], anchor: event.currentTarget });
   });
   $('#current-toggle-my-music')?.addEventListener('click', async (event) => {
     const button = event.currentTarget;
     const track = state.current;
     if (!track) return;
-    // Трек Микса ещё не в библиотеке: сердечко скачивает его в «Мою музыку».
+    // У трека Микса сердечко сохраняет его в «Мою музыку» или убирает оттуда.
     if (track.mix) {
-      if (mixSavedTrack(track)) return;
       button.disabled = true;
       await saveMixTrack(track.id);
       updateCurrentActions();
@@ -3240,10 +3255,17 @@ function nextTrack(direction = 1, { auto = false } = {}) {
     playContextTrack(source[0]);
     return;
   }
-  const next = index + direction;
+  // Курсор Микса: id трека, который играет или вот-вот начнёт (пока он
+  // качается, state.current ещё старый). У обычных треков его нет.
+  // Клики «следующий/предыдущий» во время загрузки не теряются и считаются
+  // от курсора: пять быстрых кликов подряд дают ровно пять треков вперёд.
+  const mixBase = state.mixCursor || state.current?.id;
+  const baseIndex = source.findIndex((track) => track.id === mixBase);
+  const from = baseIndex === -1 ? index : baseIndex;
+  const next = from + direction;
   // Микс ВК бесконечный: порция кончилась — просим у ВК следующую и играем
   // дальше. Если ВК новых треков не дал, continueMix остановит плеер.
-  if (direction > 0 && next >= source.length && state.current?.mix) {
+  if (direction > 0 && next >= source.length && (state.current?.mix || state.mixCursor)) {
     continueMix(auto);
     return;
   }
@@ -5173,12 +5195,25 @@ function openMix() {
   if (!state.mix.tracks.length && !state.mix.loading && !state.mix.error) loadMix({ reset: true });
 }
 
+// Трек Микса по id: их нет в библиотеке, пока файл не скачан (в «Мою музыку»
+// или в плейлист).
+function findMixTrack(id) {
+  return state.mix.tracks.find((track) => track.id === id) || null;
+}
+
+// Трек по id из любого места: библиотека или Микс.
+function findAnyTrack(id) {
+  return findTrack(id) || findMixTrack(id);
+}
+
 // Уже сохранённый в «Мою музыку» трек Микса (ищем по ключу в библиотеке).
 function mixSavedTrack(track) {
   if (!track?.mix || !track.key || track.key === '\u0000') return null;
   return uniqueTracks().find((item) => item.key === track.key && item.inMyMusic !== false) || null;
 }
 
+// Есть ли файл трека в библиотеке (неважно, в «Моей музыке» он или только в
+// плейлисте): по нему видно, нужно ли скачивать трек заново.
 function mixHasFile(track) {
   if (!track?.key || track.key === '\u0000') return false;
   return uniqueTracks().some((item) => item.key === track.key);
@@ -5194,24 +5229,27 @@ function mixTracks() {
 
 function mixRowMarkup(track) {
   const playing = Boolean(state.current) && (state.current.id === track.id || (state.current.mix && track.key && state.current.key === track.key));
-  const saved = mixSavedTrack(track);
-  const hasFile = Boolean(saved) || mixHasFile(track);
+  const saved = Boolean(mixSavedTrack(track));
+  const hasFile = saved || mixHasFile(track);
   const saving = state.mix.saving === track.id;
   const caching = state.mix.caching === track.id;
-  const title = saved
-    ? 'Уже в «Моей музыке»'
-    : saving
-      ? 'Сохраняю трек в библиотеку…'
+  // Сердечко — переключатель: заполнено, если трек в «Моей музыке»; нажатие
+  // убирает его оттуда (файл остаётся в библиотеке) или добавляет обратно.
+  const title = saving
+    ? 'Сохраняю трек в библиотеку…'
+    : saved
+      ? 'Убрать из «Моей музыки» (файл останется)'
       : hasFile
         ? 'Добавить в «Мою музыку» (файл уже в библиотеке)'
         : 'Скачать в «Мою музыку» — файл ляжет в библиотеку';
-  const heart = `<button class="track-action track-action-my ${hasFile ? 'in' : ''}" data-mix-save="${escapeHtml(track.id)}" title="${escapeHtml(title)}" aria-label="${escapeHtml(title)}" ${saving || saved ? 'disabled' : ''}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20.3s-7.6-4.6-7.6-10.1A4.4 4.4 0 0 1 12 7.4a4.4 4.4 0 0 1 7.6 2.8c0 5.5-7.6 10.1-7.6 10.1Z"/></svg></button>`;
+  const heart = `<button class="track-action track-action-my ${saved ? 'in' : ''}" data-mix-save="${escapeHtml(track.id)}" title="${escapeHtml(title)}" aria-label="${escapeHtml(title)}" ${saving ? 'disabled' : ''}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20.3s-7.6-4.6-7.6-10.1A4.4 4.4 0 0 1 12 7.4a4.4 4.4 0 0 1 7.6 2.8c0 5.5-7.6 10.1-7.6 10.1Z"/></svg></button>`;
+  const addToPlaylist = `<button class="track-action track-action-add" data-mix-add="${escapeHtml(track.id)}" title="Добавить в плейлист" aria-label="Добавить в плейлист"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>`;
   return `
     <div class="track-row mix-row ${playing ? 'playing' : ''}${caching ? ' mix-loading' : ''}" data-track-id="${escapeHtml(track.id)}">
       <button class="row-play" data-mix-play="${escapeHtml(track.id)}" title="Слушать">${playing && !audio.paused ? '❚❚' : (caching ? '…' : '▶')}</button>
       <div class="track-main">${artMarkup(track, 'mini-art', { editable: false })}<div class="track-text"><span class="track-title">${escapeHtml(track.title)}</span><span class="track-artist">${escapeHtml(track.artist)}${caching ? ' · загружаю…' : saving ? ' · сохраняю…' : ''}</span></div></div>
       <span class="track-playlist">${track.duration ? formatTime(track.duration) : ''}</span>
-      <div class="track-actions">${heart}</div>
+      <div class="track-actions">${heart}${addToPlaylist}</div>
     </div>`;
 }
 
@@ -5335,6 +5373,7 @@ async function loadMixPortions({ reset = false } = {}) {
         state.contextTracks.push(...fresh);
         if (state.contextNatural.some((track) => track.mix)) state.contextNatural.push(...fresh);
       }
+      if (state.current?.mix) prefetchMixAudio();
       if (state.view === 'mix') {
         renderMix();
         updateHeader(mixTracks());
@@ -5374,40 +5413,62 @@ function prefetchMix() {
   if (!state.vk.hasToken || state.vk.blocked) return;
   if (!state.mix.tracks.length || state.mix.loading || state.mix.empty || state.mix.error) return;
   const source = state.contextTracks.some((track) => track.mix) ? state.contextTracks : state.mix.tracks;
-  const index = source.findIndex((track) => track.id === state.current?.id);
+  const index = source.findIndex((track) => track.id === (state.mixCursor || state.current?.id));
   if (index === -1) return;
   if (source.length - 1 - index <= 3) loadMix();
 }
 
-async function cacheMixTrack(track) {
-  if (!track || track.cached || state.mix.caching === track.id) return Boolean(track?.cached);
-  state.mix.caching = track.id;
-  renderMix();
-  try {
-    const result = await window.musicAPI.vkMixTrack?.({
-      ownerId: track.ownerId,
-      audioId: track.audioId,
-      accessKey: track.accessKey,
-      artist: track.artist,
-      title: track.title,
-      streamUrl: track.streamUrl,
-    });
-    if (result?.state !== 'ok' || !result.url) {
-      showToast(result?.message || 'Не удалось загрузить трек из ВК.');
-      if (result?.state === 'blocked') setVkUI({ blocked: true, restoreUrl: result.restoreUrl || null });
-      return false;
+// Один трек — одна загрузка: повторный клик «следующий/предыдущий» ждёт уже
+// идущую, а не запускает вторую. «Тихая» загрузка впрок (quiet) ничего не
+// перерисовывает и не ругается тостом, если ВК не ответил.
+const mixCacheTasks = new Map();
+function cacheMixTrack(track, { quiet = false } = {}) {
+  if (!track) return Promise.resolve(false);
+  if (track.cached && track.url) return Promise.resolve(true);
+  const running = mixCacheTasks.get(track.id);
+  if (running) return running;
+  const task = (async () => {
+    if (!quiet) {
+      state.mix.caching = track.id;
+      renderMix();
     }
-    track.url = result.url;
-    track.cached = true;
-    return true;
-  } catch (error) {
-    showToast(error?.message || 'Не удалось загрузить трек из ВК.');
-    return false;
-  } finally {
-    state.mix.caching = '';
-    if (state.view === 'mix') renderMix();
-  }
+    try {
+      const result = await window.musicAPI.vkMixTrack?.({
+        ownerId: track.ownerId,
+        audioId: track.audioId,
+        accessKey: track.accessKey,
+        artist: track.artist,
+        title: track.title,
+        streamUrl: track.streamUrl,
+      });
+      if (result?.state !== 'ok' || !result.url) {
+        if (!quiet) showToast(result?.message || 'Не удалось загрузить трек из ВК.');
+        if (result?.state === 'blocked') setVkUI({ blocked: true, restoreUrl: result.restoreUrl || null });
+        return false;
+      }
+      track.url = result.url;
+      track.cached = true;
+      return true;
+    } catch (error) {
+      if (!quiet) showToast(error?.message || 'Не удалось загрузить трек из ВК.');
+      return false;
+    } finally {
+      mixCacheTasks.delete(track.id);
+      if (!quiet) {
+        if (state.mix.caching === track.id) state.mix.caching = '';
+        if (state.view === 'mix') renderMix();
+      }
+    }
+  })();
+  mixCacheTasks.set(track.id, task);
+  return task;
 }
+
+// Номер переключения: клики «следующий/предыдущий» могут прийти несколько раз
+// подряд, пока трек качается. Играть должен только последний выбранный трек —
+// иначе старое, «доехавшее» позже переключение перебивало новое и трек
+// перепрыгивал через один.
+let mixPlaySeq = 0;
 
 async function playMixTrack(id) {
   const tracks = state.mix.tracks;
@@ -5418,13 +5479,53 @@ async function playMixTrack(id) {
     if (audio.paused) { applyGain(track); audio.play().catch(() => {}); } else audio.pause();
     return;
   }
+  const seq = ++mixPlaySeq;
+  // Курсор ставим сразу: пока трек качается, следующие клики «вперёд/назад»
+  // считаются уже от него, а не от ещё играющего трека.
+  state.mixCursor = track.id;
   const ok = await cacheMixTrack(track);
-  if (!ok) return;
+  if (!ok || seq !== mixPlaySeq) {
+    // Не скачалось — курсор возвращаем к тому, что реально играет.
+    if (seq === mixPlaySeq && !ok) state.mixCursor = state.current?.mix ? state.current.id : '';
+    return;
+  }
   // Контекст — весь микс: «следующий» пойдёт по нему, а на конце ВК подкинет ещё.
   state.contextTracks = [...tracks];
   state.contextNatural = [...tracks];
   state.contextShuffled = false;
   startTrack(track);
+}
+
+// Заранее качаем пару следующих треков микса: тогда «следующий» и «предыдущий»
+// переключаются сразу, без ожидания загрузки с ВК.
+function prefetchMixAudio() {
+  const tracks = state.mix.tracks;
+  const index = tracks.findIndex((track) => track.id === (state.mixCursor || state.current?.id));
+  if (index === -1) return;
+  for (const track of tracks.slice(index + 1, index + 3)) {
+    if (track.mix && !track.cached) cacheMixTrack(track, { quiet: true }).catch(() => {});
+  }
+}
+
+// Трек Микса, которого ещё нет в библиотеке: скачиваем файл в папку библиотеки,
+// но в раздел «Моя музыка» НЕ записываем — трек попадёт только в плейлист.
+async function ensureMixTrackFile(track) {
+  if (!track?.mix || mixHasFile(track)) return { state: 'ok' };
+  if (!state.vk.hasToken || state.vk.blocked) {
+    return { state: 'no-token', message: 'Войдите в ВК, чтобы скачать трек из Микса в плейлист.' };
+  }
+  const result = await window.musicAPI.vkMixSave?.({
+    ownerId: track.ownerId,
+    audioId: track.audioId,
+    accessKey: track.accessKey,
+    artist: track.artist,
+    title: track.title,
+    streamUrl: track.streamUrl,
+    cover: track.cover,
+    myMusic: false,
+  }).catch((error) => ({ state: 'error', message: error?.message || String(error) }));
+  if (result?.state === 'blocked') setVkUI({ blocked: true, restoreUrl: result.restoreUrl || null });
+  return result || { state: 'error', message: 'Не удалось скачать трек из Микса.' };
 }
 
 function mixPlay() {
@@ -5439,6 +5540,7 @@ async function continueMix(auto = true) {
   if (!state.vk.hasToken || state.vk.blocked) return;
   mixContinuing = true;
   const before = state.mix.tracks.length;
+  const cursorBefore = state.mixCursor;
   await loadMix();
   mixContinuing = false;
   if (state.mix.tracks.length > before) {
@@ -5448,6 +5550,9 @@ async function continueMix(auto = true) {
       state.contextNatural = [...state.mix.tracks];
       state.contextShuffled = false;
     }
+    // Пока ждали порцию, человек уже нажал «следующий/предыдущий» — его выбор
+    // главнее, не прыгаем через трек.
+    if (state.mixCursor !== cursorBefore) return;
     nextTrack(1, { auto });
     return;
   }
@@ -5461,21 +5566,39 @@ async function continueMix(auto = true) {
 async function saveMixTrack(id) {
   const track = state.mix.tracks.find((item) => item.id === id);
   if (!track || state.mix.saving) return;
-  if (!state.vk.hasToken) { openVkModal(); return; }
-  if (mixSavedTrack(track)) return;
+  const saved = mixSavedTrack(track);
+  const hasFile = mixHasFile(track);
+  if (!saved && !hasFile && !state.vk.hasToken) { openVkModal(); return; }
   state.mix.saving = id;
   renderMix();
   updateCurrentActions();
-  const result = await window.musicAPI.vkMixSave?.({
-    ownerId: track.ownerId,
-    audioId: track.audioId,
-    accessKey: track.accessKey,
-    artist: track.artist,
-    title: track.title,
-    streamUrl: track.streamUrl,
-    cover: track.cover,
-  }).catch((error) => ({ state: 'error', message: error?.message || String(error) }));
-  state.mix.saving = '';
+  let result = null;
+  let toast = '';
+  try {
+    if (saved) {
+      // Файл уже в библиотеке: убираем только пометку «Моя музыка», файл остаётся.
+      result = await window.musicAPI.removeFromMyMusic?.([track.key]).catch((error) => ({ state: 'error', message: error?.message || String(error) }));
+      toast = `«${track.title}» убрана из «Моей музыки» (файл остался в библиотеке)`;
+    } else if (hasFile) {
+      // Файл в библиотеке есть (например, добавлен в плейлист) — просто
+      // возвращаем трек в «Мою музыку».
+      result = await window.musicAPI.addToMyMusic?.([track.key]).catch((error) => ({ state: 'error', message: error?.message || String(error) }));
+      toast = `«${track.title}» добавлена в «Мою музыку»`;
+    } else {
+      result = await window.musicAPI.vkMixSave?.({
+        ownerId: track.ownerId,
+        audioId: track.audioId,
+        accessKey: track.accessKey,
+        artist: track.artist,
+        title: track.title,
+        streamUrl: track.streamUrl,
+        cover: track.cover,
+      }).catch((error) => ({ state: 'error', message: error?.message || String(error) }));
+      toast = `«${track.title}» сохранена в «Мою музыку»`;
+    }
+  } finally {
+    state.mix.saving = '';
+  }
   if (result?.state !== 'ok') {
     if (result?.state === 'blocked') setVkUI({ blocked: true, restoreUrl: result.restoreUrl || null });
     if (result?.state === 'no-token') {
@@ -5488,7 +5611,7 @@ async function saveMixTrack(id) {
     return;
   }
   await loadLibrary({ keepModal: true, keepMenu: true });
-  showToast(`«${track.title}» сохранена в «Мою музыку»`);
+  showToast(toast);
   renderMix();
   updateCurrentActions();
 }
@@ -5498,6 +5621,8 @@ function bindMixEvents() {
   list?.addEventListener('click', (event) => {
     const play = event.target.closest('[data-mix-play]');
     if (play) { playMixTrack(play.dataset.mixPlay); return; }
+    const add = event.target.closest('[data-mix-add]');
+    if (add) { openPlaylistMenu({ trackIds: [add.dataset.mixAdd], anchor: add }); return; }
     const save = event.target.closest('[data-mix-save]');
     if (save) { saveMixTrack(save.dataset.mixSave); return; }
     const row = event.target.closest('[data-track-id]');
@@ -5523,7 +5648,7 @@ function openPlaylistMenu({ trackIds = [], anchor = null } = {}) {
   const menu = $('#playlist-menu');
   if (!menu) return;
   const ids = trackIds.filter(Boolean);
-  const track = findTrack(ids[0]);
+  const track = findAnyTrack(ids[0]);
   if (!track) return;
   if (ids.length > 1) {
     openPlaylistModal({ trackIds: ids });
@@ -5586,19 +5711,23 @@ function onPlaylistMenuKey(event) {
 // оба вопроса «куда положить трек». Из ВК-порядка убирать нельзя (сердечко
 // заполнено), у чужого трека оно переключает ручную пометку.
 function myMusicMenuRow(track) {
+  const isMix = Boolean(track.mix);
   const fromVk = track.inVkOrder === true;
   const manual = Boolean(track.manualInMyMusic);
-  const inMy = fromVk || manual;
+  // У трека Микса «Моя музыка» — это пометка в my-music.json по его ключу.
+  const inMy = isMix ? Boolean(mixSavedTrack(track)) : (fromVk || manual);
   const noKey = !track.key || track.key === '\u0000';
-  const locked = fromVk || noKey;
+  const locked = isMix ? noKey : (fromVk || noKey);
   const mine = uniqueTracks().filter((item) => item.inMyMusic !== false).length;
   const title = noKey
     ? 'У файла нет исполнителя и названия'
-    : fromVk
-      ? 'Уже в «Моей музыке» — состав приносит синхронизация ВК'
-      : manual
-        ? 'Убрать из «Моей музыки» (файл останется)'
-        : 'Добавить в «Мою музыку»';
+    : isMix
+      ? (inMy ? 'Убрать из «Моей музыки» (файл останется)' : 'Добавить в «Мою музыку»')
+      : fromVk
+        ? 'Уже в «Моей музыке» — состав приносит синхронизация ВК'
+        : manual
+          ? 'Убрать из «Моей музыки» (файл останется)'
+          : 'Добавить в «Мою музыку»';
   return `<button class="menu-row menu-row-my ${inMy ? 'in' : ''} ${locked ? 'locked' : ''}" data-menu-my-music="1" role="menuitemcheckbox" aria-checked="${inMy ? 'true' : 'false'}" ${locked ? 'aria-disabled="true"' : ''} title="${escapeHtml(title)}">
       <span class="menu-check">${inMy ? '♥' : '♡'}</span>
       <span class="menu-name">Моя музыка</span>
@@ -5610,7 +5739,7 @@ function renderPlaylistMenu() {
   const menu = $('#playlist-menu');
   const list = $('#playlist-menu-list');
   if (!menu || !list || !state.playlistMenu) return;
-  const track = findTrack(state.playlistMenu.trackId);
+  const track = findAnyTrack(state.playlistMenu.trackId);
   if (!track) return;
   const editable = editablePlaylists();
   const rows = [myMusicMenuRow(track)];
@@ -5635,8 +5764,28 @@ function renderPlaylistMenu() {
 async function togglePlaylistMenuMyMusic() {
   if (!state.playlistMenu) return;
   const status = $('#playlist-menu-status');
-  const track = findTrack(state.playlistMenu.trackId);
-  if (!track || track.inVkOrder) return;
+  const track = findAnyTrack(state.playlistMenu.trackId);
+  if (!track) return;
+  // Трек Микса: «Моя музыка» — та же пометка, что и у сердечка в миксе.
+  if (track.mix) {
+    const wasSaved = Boolean(mixSavedTrack(track));
+    await saveMixTrack(track.id);
+    if (!state.playlistMenu) return;
+    renderPlaylistMenu();
+    positionPlaylistMenu();
+    status.className = 'menu-status ok';
+    status.textContent = wasSaved ? 'Убрано из «Моей музыки»' : 'Добавлено в «Мою музыку»';
+    window.clearTimeout(state.playlistMenu?.timer);
+    if (state.playlistMenu) {
+      state.playlistMenu.timer = window.setTimeout(() => {
+        if (!state.playlistMenu) return;
+        status.textContent = '';
+        status.className = 'menu-status';
+      }, 1800);
+    }
+    return;
+  }
+  if (track.inVkOrder) return;
   if (!track.key || track.key === '\u0000') {
     status.className = 'menu-status error';
     status.textContent = 'У этого файла нет исполнителя и названия — в «Мою музыку» его не записать.';
@@ -5677,7 +5826,7 @@ async function togglePlaylistMenuMyMusic() {
 async function togglePlaylistMembership(name) {
   if (!state.playlistMenu) return;
   const status = $('#playlist-menu-status');
-  const track = findTrack(state.playlistMenu.trackId);
+  const track = findAnyTrack(state.playlistMenu.trackId);
   if (!track) return;
   // У трека без исполнителя и названия нет ключа, по которому его можно
   // запомнить в подборке. Лучше сказать это прямо, чем сделать вид, что добавили.
@@ -5690,6 +5839,18 @@ async function togglePlaylistMembership(name) {
   status.className = 'menu-status';
   status.textContent = member ? 'Убираю из плейлиста…' : 'Добавляю в плейлист…';
   try {
+    // Трек Микса ещё не лежит в библиотеке: скачиваем файл, но в «Мою музыку»
+    // не записываем — трек будет жить только в подборке.
+    if (!member && track.mix && !mixHasFile(track)) {
+      status.textContent = 'Скачиваю трек из Микса в библиотеку…';
+      const ready = await ensureMixTrackFile(track);
+      if (ready?.state !== 'ok') {
+        status.className = 'menu-status error';
+        status.textContent = ready?.message || 'Не удалось скачать трек из Микса.';
+        return;
+      }
+      status.textContent = 'Добавляю в плейлист…';
+    }
     const result = member
       ? await window.musicAPI.removeFromPlaylist(name, [track.key])
       : await window.musicAPI.addToPlaylist(name, [track.key]);
@@ -5762,8 +5923,12 @@ async function submitMenuNewPlaylist() {
   await loadLibrary({ keepModal: true, keepMenu: true });
   // Новый плейлист сразу получает трек — как «Создать плейлист» в ВК.
   if (state.playlistMenu) {
-    const track = findTrack(state.playlistMenu.trackId);
-    if (track) await window.musicAPI.addToPlaylist(result.name, [track.key]);
+    const track = findAnyTrack(state.playlistMenu.trackId);
+    if (track?.key) {
+      // Трек Микса сначала скачиваем в библиотеку (без записи в «Мою музыку»).
+      const ready = await ensureMixTrackFile(track);
+      if (ready?.state === 'ok') await window.musicAPI.addToPlaylist(result.name, [track.key]);
+    }
     await loadLibrary({ keepModal: true, keepMenu: true });
     renderPlaylistMenu();
   }
@@ -5954,7 +6119,7 @@ async function confirmAddToPlaylist() {
   const status = $('#playlist-modal-status');
   const button = $('#playlist-add-confirm');
   const target = state.pick.target;
-  const tracks = [...state.pick.selected].map((id) => findTrack(id)).filter(Boolean);
+  const tracks = [...state.pick.selected].map((id) => findAnyTrack(id)).filter(Boolean);
   if (!tracks.length) return;
   // Треки без исполнителя и названия не имеют ключа: их нельзя записать в
   // подборку. Говорим об этом, а не молча теряем выбранное.
@@ -5969,6 +6134,17 @@ async function confirmAddToPlaylist() {
   status.className = 'modal-status';
   status.textContent = 'Добавляю в плейлист…';
   try {
+    // Треки Микса, которых ещё нет в библиотеке, скачиваем (в «Мою музыку» не
+    // записываем — они попадут только в подборку).
+    for (const track of tracks.filter((item) => item.mix && item.key && !mixHasFile(item))) {
+      status.textContent = `Скачиваю «${track.title}» из Микса…`;
+      const ready = await ensureMixTrackFile(track);
+      if (ready?.state !== 'ok') {
+        status.className = 'modal-status error';
+        status.textContent = ready?.message || 'Не удалось скачать трек из Микса.';
+        return;
+      }
+    }
     const result = await window.musicAPI.addToPlaylist(target, keys);
     if (result?.state === 'error') {
       status.className = 'modal-status error';
@@ -6023,7 +6199,7 @@ function switchPlaylistTarget(name) {
   closeTargetList();
   // Треки, которые уже есть в этом плейлисте, второй раз не выбираем.
   for (const id of [...state.pick.selected]) {
-    const track = findTrack(id);
+    const track = findAnyTrack(id);
     if (track && trackInPlaylist(track, name)) state.pick.selected.delete(id);
   }
   renderPlaylistPicks();

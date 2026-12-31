@@ -340,9 +340,11 @@ class VkMix {
   }
 
   // Сохранение в библиотеку: файл ложится в «Мою музыку» (туда же, куда качает
-  // синхронизация) и его ключ дописывается в my-music.json — трек сразу виден
-  // в «Моей музыке», а не в «Не в ВК».
-  async downloadTrack(track) {
+  // синхронизация), а его ключ дописывается в my-music.json — трек сразу виден
+  // в «Моей музыке». С addToMyMusic: false файл остаётся в библиотеке, но в
+  // раздел «Моя музыка» не записывается: так трек из микса кладут только в
+  // плейлист.
+  async downloadTrack(track, { addToMyMusic = true } = {}) {
     if (!this.libraryRoot) throw new Error('Сначала выберите папку с музыкой.');
     const dir = path.basename(path.resolve(this.libraryRoot)).toLocaleLowerCase() === MY_MUSIC_DIR.toLocaleLowerCase()
       ? this.libraryRoot
@@ -379,7 +381,7 @@ class VkMix {
         await this.downloadWithFallback(track, target);
       }
     }
-    if (this.userDataDir && key && key !== '\u0000') {
+    if (addToMyMusic && this.userDataDir && key && key !== '\u0000') {
       await addMyMusicKeys(this.userDataDir, [key]).catch(() => {});
     }
     return { state: 'ok', key, file: target, fileName, already, artist: track.artist, title: track.title };
