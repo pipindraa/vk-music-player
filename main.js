@@ -7,7 +7,7 @@ const { pathToFileURL } = require('node:url');
 const { autoUpdater } = require('electron-updater');
 const { scanLibrary, parseFilename } = require('./music-library');
 const { songKey } = require('./clean-names');
-const { VkSync, callApi } = require('./vk-sync');
+const { VkSync, callApi, keyOf } = require('./vk-sync');
 const { VkLogin, probeToken } = require('./vk-login');
 const { VkAndroidLogin, probeAndroidToken, ANDROID_UA } = require('./vk-android');
 const { CoverCache } = require('./covers');
@@ -291,6 +291,86 @@ async function rememberVkPlaylists(summary) {
     }
   }
   await store.save();
+}
+
+// Запомнить подборки из списка ВК без скачивания треков: имя, владелец,
+// обложка, id. Новая СВОЯ подборка (mine) сразу появляется в плеере, и она
+// редактируемая — её видно в меню «В плейлист», как и в самом ВК. Чужие
+// подборки только обновляют уже существующие плитки: пустых плиток не плодим.
+// Возвращает true, если в базе что-то поменялось (новая подборка или права).
+async function rememberVkList(sync, list, ownerId, libraryRoot, off = new Set()) {
+  const root = normalizeLibraryRoot(libraryRoot);
+  if (!root || !Array.isArray(list) || !list.length) return false;
+  const store = playlistsFor(root);
+  await store.load();
+  const before = new Map((await store.state()).playlists.map((item) => [item.name, item]));
+  for (const playlist of list) {
+    const info = sync.playlistInfo(playlist, list, ownerId);
+    const name = info.folder || info.title;
+    if (!name) continue;
+    // Снятые галочкой подборки не возвращаем: человек их убрал из плеера.
+    if (off.has(info.key) || off.has(String(info.vkId))) continue;
+    const known = store.findByVkId(info.vkId) || store.find(name);
+    if (!known && info.mine !== true) continue;
+    try {
+      await store.ensure(name, {
+        editable: info.mine === true,
+        keys: [],
+        meta: { owner: info.owner, cover: info.cover, mine: info.mine, vkId: info.vkId, vkKey: info.key },
+      });
+    } catch { /* служебное имя («Моя музыка») — пропускаем */ }
+  }
+  await store.save();
+  const after = (await store.state()).playlists;
+  return after.some((item) => {
+    const old = before.get(item.name);
+    return !old
+      || Boolean(old.editable) !== Boolean(item.editable)
+      || String(old.vkId || '') !== String(item.vkId || '');
+  });
+}
+
+// Лёгкое обновление подборок ВК: один запрос списка, без скачивания треков.
+// Свои подборки (mine), которых ещё нет в базе или в которых стало больше
+// треков, чем в плеере, догружаем составом — без файлов и без кнопки
+// «Синхронизировать». Чужие подборки только запоминаем.
+async function refreshVkPlaylistsMeta(token, ownerId, libraryRoot) {
+  if (!token || !ownerId) return false;
+  const sync = createSync(libraryRoot);
+  const list = await sync.listPlaylists(token, ownerId);
+  const settings = await readSettings();
+  const off = new Set(Array.isArray(settings.vkPlaylistsOff) ? settings.vkPlaylistsOff.map(String) : []);
+  const changed = await rememberVkList(sync, list, ownerId, libraryRoot, off);
+  try {
+    const store = playlistsFor(libraryRoot);
+    const known = (await store.state()).playlists;
+    let imported = false;
+    for (const playlist of list) {
+      const info = sync.playlistInfo(playlist, list, ownerId);
+      if (!info.mine || !info.folder) continue;
+      if (off.has(info.key) || off.has(String(info.vkId))) continue;
+      const saved = known.find((item) => (info.vkId && String(item.vkId || '') === String(info.vkId))
+        || item.name === info.folder);
+      const want = Number(info.count) || 0;
+      // Состав только дополняем, поэтому «в плеере уже не меньше» — не трогаем.
+      if (saved && saved.trackIds.length >= want) continue;
+      let items = [];
+      try {
+        items = await sync.listPlaylistAudio(token, playlist);
+      } catch { continue; }
+      if (!Array.isArray(items) || !items.length) continue;
+      const keys = [...new Set(items.map((item) => keyOf(item.artist, item.title)).filter(Boolean))];
+      if (!keys.length) continue;
+      await store.syncFromVk(info.folder, keys, {
+        owner: info.owner, cover: info.cover, mine: true, vkId: info.vkId, vkKey: info.key,
+      });
+      imported = true;
+    }
+    if (imported) await store.save();
+    return changed || imported;
+  } catch {
+    return changed;
+  }
 }
 
 // Пустой итог остановленной синхронизации (когда прервали ещё до скачивания).
@@ -1600,6 +1680,17 @@ app.whenReady().then(() => {
       if ((!vkAndroid || !vkAndroid.hasToken()) && state !== 'restored') return;
       if (syncJob) return;
       const recentSettings = await readSettings().catch(() => ({}));
+      // Список подборок ВК обновляем при каждом запуске: это один дешёвый
+      // запрос, зато новая подборка, созданная в ВК, сама появляется в плеере
+      // и в меню «В плейлист», без кнопки «Синхронизировать».
+      const resolved = await resolveVkToken().catch(() => null);
+      const libraryRoot = normalizeLibraryRoot(recentSettings.libraryPath);
+      if (resolved?.token && resolved.userId && libraryRoot) {
+        const playlistsChanged = await refreshVkPlaylistsMeta(resolved.token, resolved.userId, libraryRoot).catch(() => false);
+        if (playlistsChanged && mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('vk:library-changed', { playlists: true });
+        }
+      }
       const lastAt = Date.parse(recentSettings.lastVkSync?.at || '');
       if (Number.isFinite(lastAt) && Date.now() - lastAt < 3 * 60 * 60_000) return;
       // Автоматически обновляем только «Мою музыку»: это несколько запросов.
@@ -1612,6 +1703,27 @@ app.whenReady().then(() => {
     };
     startAutoSync().catch(() => {});
   }, 2500);
+  // Новые подборки из ВК подтягиваем и без перезапуска: когда человек
+  // возвращается в окно, но не чаще раза в 5 минут — это один запрос списка.
+  let vkPlaylistsRefreshAt = 0;
+  app.on('browser-window-focus', () => {
+    if (Date.now() - vkPlaylistsRefreshAt < 5 * 60_000) return;
+    vkPlaylistsRefreshAt = Date.now();
+    (async () => {
+      const live = await vkLogin.restore().catch(() => 'empty');
+      if ((!vkAndroid || !vkAndroid.hasToken()) && live !== 'restored') return;
+      if (syncJob) return;
+      const settings = await readSettings().catch(() => ({}));
+      const root = normalizeLibraryRoot(settings.libraryPath);
+      if (!root) return;
+      const resolved = await resolveVkToken().catch(() => null);
+      if (!resolved?.token || !resolved.userId) return;
+      const changed = await refreshVkPlaylistsMeta(resolved.token, resolved.userId, root).catch(() => false);
+      if (changed && mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('vk:library-changed', { playlists: true });
+      }
+    })().catch(() => {});
+  });
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });

@@ -1937,6 +1937,7 @@ module.exports = {
   VkSync,
   VkError,
   audioId,
+  keyOf,
   callApi,
   safeFileName,
   sortByDate,

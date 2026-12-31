@@ -21,6 +21,8 @@ const state = {
   sort: localStorage.getItem('sortMode') || 'recent',
   playlistSort: localStorage.getItem('playlistSortMode') || 'vk',
   current: null,
+  // Трек, к которому только что перешли кнопкой «К треку»: строка подсвечена.
+  locatedId: null,
   queue: [],
   // Свои обложки, поставленные вручную: «вернуть автоматическую» показываем
   // только для них.
@@ -2317,7 +2319,7 @@ function appendTracksChunk() {
   const slice = tracks.slice(from, from + TRACK_PAGE);
   if (!slice.length) return;
   const html = slice.map((track) => `
-    <div class="track-row ${state.current?.id === track.id ? 'playing' : ''}" data-track-id="${track.id}">
+    <div class="track-row ${state.current?.id === track.id ? 'playing' : ''}${state.locatedId === track.id ? ' located' : ''}" data-track-id="${track.id}">
       <button class="row-play" data-play="${track.id}" title="Слушать">${state.current?.id === track.id && !audio.paused ? '❚❚' : '▶'}</button>
       <div class="track-main">${artMarkup(track)}<div class="track-text"><span class="track-title">${escapeHtml(track.title)}</span><span class="track-artist">${escapeHtml(track.artist)}</span></div></div>
       <span class="track-playlist">${escapeHtml((track.playlists || []).join(', '))}</span>
@@ -2332,6 +2334,113 @@ function appendTracksChunk() {
   state.renderedCount = from + slice.length;
   // Обложки просим только для тех строк, что уже есть на экране.
   queueCoverPrefetch(slice);
+}
+
+// ---- «К треку»: показать играющий трек в списке -----------------------------
+// Строка трека в уже отрисованном списке. В библиотеке строки рисуются
+// порциями, поэтому сначала дорисовываем порцию с нужным треком.
+function findRenderedRow(track) {
+  if (!track) return null;
+  const id = String(track.id || '');
+  if (state.view === 'mix' && !state.playlist && !state.artist) {
+    return id ? document.querySelector(`#mix-list [data-track-id="${CSS.escape(id)}"]`) : null;
+  }
+  if (track.mix) return null;
+  const list = state.rendered || [];
+  const index = list.findIndex((item) => item.id === track.id || (track.key && item.key === track.key));
+  if (index === -1) return null;
+  while (state.renderedCount <= index && state.renderedCount < list.length) appendTracksChunk();
+  const rowId = String(list[index].id || '');
+  return rowId ? document.querySelector(`#track-list [data-track-id="${CSS.escape(rowId)}"]`) : null;
+}
+
+// Прокрутка списка к строке по центру. Плавный scrollTo в Electron список не
+// двигает, поэтому едем сами: короткая анимация на requestAnimationFrame.
+function scrollRowToCenter(row) {
+  const scroller = row.closest('.content') || document.querySelector('.content');
+  if (!scroller) return;
+  const rowRect = row.getBoundingClientRect();
+  const boxRect = scroller.getBoundingClientRect();
+  const from = scroller.scrollTop;
+  const target = Math.max(0, Math.round(from + (rowRect.top - boxRect.top)
+    - Math.max(0, (boxRect.height - rowRect.height) / 2)));
+  if (Math.abs(target - from) < 2) return;
+  const seq = (scrollRowToCenter.seq = (scrollRowToCenter.seq || 0) + 1);
+  const start = performance.now();
+  const duration = 280;
+  // В свёрнутом окне кадры не рисуются: страховочный таймер всё равно довезёт.
+  const finish = setTimeout(() => {
+    if (scrollRowToCenter.seq === seq) scroller.scrollTop = target;
+  }, duration + 80);
+  const step = (now) => {
+    if (scrollRowToCenter.seq !== seq) { clearTimeout(finish); return; }
+    const k = Math.min(1, (now - start) / duration);
+    const eased = 1 - (1 - k) ** 3;
+    scroller.scrollTop = from + (target - from) * eased;
+    if (k < 1) requestAnimationFrame(step);
+    else clearTimeout(finish);
+  };
+  requestAnimationFrame(step);
+}
+
+// Кнопка «К треку»: прокручивает к играющему треку и подсвечивает его. Если в
+// открытом списке его нет — открывает раздел, где он лежит: Микс, «Мою
+// музыку» или подборку, чтобы не листать и не искать вручную.
+function goToCurrentTrack() {
+  const track = state.current;
+  if (!track) { showToast('Сейчас ничего не играет'); return; }
+  let row = findRenderedRow(track);
+  if (!row) {
+    if (track.mix) {
+      // Трек Микса живёт в разделе «Микс» (поиск по миксу мог его спрятать).
+      if (state.view !== 'mix' || state.playlist || state.artist || state.search) {
+        state.view = 'mix';
+        state.playlist = null;
+        state.artist = null;
+        state.search = '';
+        state.searchAll = false;
+        const input = $('#search-input');
+        if (input) input.value = '';
+        render();
+        openMix();
+      }
+    } else if (track.inMyMusic !== false) {
+      // Обычный трек из «Моей музыки».
+      if (state.view !== 'myMusic' || state.playlist || state.artist || state.search) {
+        state.view = 'myMusic';
+        state.playlist = null;
+        state.artist = null;
+        state.search = '';
+        state.searchAll = false;
+        const input = $('#search-input');
+        if (input) input.value = '';
+        render();
+      }
+    } else if (Array.isArray(track.playlists) && track.playlists.length) {
+      // Трек не в «Моей музыке» — открываем подборку, где он состоит.
+      openPlaylist(track.playlists[0]);
+    } else if (state.view !== 'notInVk' || state.playlist || state.artist || state.search) {
+      goToCrumb('notInVk');
+    }
+    row = findRenderedRow(track);
+  }
+  if (!row) {
+    showToast('Не нашёл этот трек в списке — возможно, его убрали из библиотеки');
+    return;
+  }
+  scrollRowToCenter(row);
+  // Подсветка: запоминаем id, чтобы она не пропала, если список перерисуется
+  // (например, пока Микс догружает порцию треков).
+  state.locatedId = track.id;
+  row.classList.remove('located');
+  // Перезапуск анимации подсветки, если нажать кнопку дважды подряд.
+  void row.offsetWidth;
+  row.classList.add('located');
+  clearTimeout(goToCurrentTrack.timer);
+  goToCurrentTrack.timer = setTimeout(() => {
+    state.locatedId = null;
+    document.querySelectorAll('.track-row.located').forEach((node) => node.classList.remove('located'));
+  }, 2400);
 }
 
 function renderQueue() {
@@ -3132,6 +3241,7 @@ function bindCurrentActions() {
     // среди треков микса, а при добавлении файл скачается в библиотеку.
     openPlaylistMenu({ trackIds: [state.current.id], anchor: event.currentTarget });
   });
+  $('#current-locate')?.addEventListener('click', goToCurrentTrack);
   $('#current-toggle-my-music')?.addEventListener('click', async (event) => {
     const button = event.currentTarget;
     const track = state.current;
@@ -5245,7 +5355,7 @@ function mixRowMarkup(track) {
   const heart = `<button class="track-action track-action-my ${saved ? 'in' : ''}" data-mix-save="${escapeHtml(track.id)}" title="${escapeHtml(title)}" aria-label="${escapeHtml(title)}" ${saving ? 'disabled' : ''}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20.3s-7.6-4.6-7.6-10.1A4.4 4.4 0 0 1 12 7.4a4.4 4.4 0 0 1 7.6 2.8c0 5.5-7.6 10.1-7.6 10.1Z"/></svg></button>`;
   const addToPlaylist = `<button class="track-action track-action-add" data-mix-add="${escapeHtml(track.id)}" title="Добавить в плейлист" aria-label="Добавить в плейлист"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>`;
   return `
-    <div class="track-row mix-row ${playing ? 'playing' : ''}${caching ? ' mix-loading' : ''}" data-track-id="${escapeHtml(track.id)}">
+    <div class="track-row mix-row ${playing ? 'playing' : ''}${caching ? ' mix-loading' : ''}${state.locatedId === track.id ? ' located' : ''}" data-track-id="${escapeHtml(track.id)}">
       <button class="row-play" data-mix-play="${escapeHtml(track.id)}" title="Слушать">${playing && !audio.paused ? '❚❚' : (caching ? '…' : '▶')}</button>
       <div class="track-main">${artMarkup(track, 'mini-art', { editable: false })}<div class="track-text"><span class="track-title">${escapeHtml(track.title)}</span><span class="track-artist">${escapeHtml(track.artist)}${caching ? ' · загружаю…' : saving ? ' · сохраняю…' : ''}</span></div></div>
       <span class="track-playlist">${track.duration ? formatTime(track.duration) : ''}</span>

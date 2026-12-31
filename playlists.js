@@ -73,9 +73,14 @@ function normalizeVkId(value) {
 }
 
 function normalisePlaylist(item) {
+  const editable = item.editable !== false;
   return {
     name: item.name.trim(),
-    editable: item.editable !== false,
+    editable,
+    // «Моя» подборка (владелец — сам человек, а не сообщество): в неё можно
+    // класть треки из плеера, поэтому она редактируемая. В старых базах поля
+    // нет — тогда считаем «своей» всё, что и так редактируемое.
+    mine: item.mine === undefined ? editable : Boolean(item.mine),
     trackIds: normalizeKeys(item.trackIds || []),
     owner: normalizeOwner(item.owner),
     cover: normalizeCover(item.cover),
@@ -221,7 +226,7 @@ class PlaylistStore {
     const clean = normalizeName(name);
     await this.load();
     if (this.find(clean)) throw new PlaylistError('exists', `Плейлист «${clean}» уже есть.`);
-    const playlist = { name: clean, editable: true, trackIds: [], owner: null, cover: '', mine: true };
+    const playlist = { name: clean, editable: true, mine: true, trackIds: [], owner: null, cover: '' };
     this.cache.playlists.push(playlist);
     await this.save();
     return { name: clean, editable: true };
@@ -388,13 +393,18 @@ class PlaylistStore {
   }
 
   // Помощник для миграции: создаёт запись, если её нет, и сливает ключи.
+  // Подборка, созданная самим человеком в ВК (meta.mine), — своя: она сразу
+  // редактируемая, её можно пополнять из плеера.
   async ensure(name, { editable = false, keys = [], meta = {} } = {}) {
     const clean = normalizeName(name);
     await this.load();
     let playlist = this.findByVkId(meta.vkId) || this.find(clean);
+    const own = meta.mine === true;
     if (!playlist) {
-      playlist = { name: clean, editable, trackIds: [], owner: null, cover: '', vkId: normalizeVkId(meta.vkId) };
+      playlist = { name: clean, editable: editable || own, mine: own, trackIds: [], owner: null, cover: '', vkId: normalizeVkId(meta.vkId) };
       this.cache.playlists.push(playlist);
+    } else if (own && !playlist.editable) {
+      playlist.editable = true;
     }
     const have = new Set(playlist.trackIds);
     for (const key of normalizeKeys(keys)) {
@@ -415,13 +425,22 @@ class PlaylistStore {
     const clean = normalizeName(name);
     await this.load();
     let playlist = this.findByVkId(meta.vkId) || this.find(clean);
+    // Своя подборка из ВК (владелец — сам человек) редактируемая: в неё можно
+    // класть треки из плеера, поэтому она видна в меню «В плейлист». Чужие
+    // подборки остаются только для чтения.
+    const own = meta.mine === true;
     if (!playlist) {
-      playlist = { name: clean, editable: false, trackIds: [], owner: null, cover: '', vkId: normalizeVkId(meta.vkId) };
+      playlist = { name: clean, editable: own, mine: own, trackIds: [], owner: null, cover: '', vkId: normalizeVkId(meta.vkId) };
       this.cache.playlists.push(playlist);
-    } else if (playlist.editable) {
+    } else if (own && !playlist.editable) {
+      // Старые базы хранили свои подборки из ВК только для чтения — чиним.
+      playlist.editable = true;
+    }
+    if (playlist.editable) {
       // Свою подборку только дополняем: удаление из ВК не должно стирать
-      // треки, которые человек добавил в неё вручную.
-      const result = await this.addKeys(clean, keys);
+      // треки, которые человек добавил в неё вручную. Имя берём своё — оно
+      // могло быть переименовано в плеере.
+      const result = await this.addKeys(playlist.name, keys);
       this.applyVkMeta(playlist, meta);
       await this.save();
       return result;
