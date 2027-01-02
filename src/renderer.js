@@ -2347,7 +2347,10 @@ function findRenderedRow(track) {
   }
   if (track.mix) return null;
   const list = state.rendered || [];
-  const index = list.findIndex((item) => item.id === track.id || (track.key && item.key === track.key));
+  // Сначала ищем ровно этот трек по id, и только потом — «тот же трек» по
+  // ключу (у одной песни в библиотеке могут быть дубли-файлы).
+  let index = list.findIndex((item) => item.id === track.id);
+  if (index === -1 && track.key) index = list.findIndex((item) => item.key === track.key);
   if (index === -1) return null;
   while (state.renderedCount <= index && state.renderedCount < list.length) appendTracksChunk();
   const rowId = String(list[index].id || '');
@@ -2381,6 +2384,14 @@ function scrollRowToCenter(row) {
     else clearTimeout(finish);
   };
   requestAnimationFrame(step);
+}
+
+// Снять подсветку «К треку»: класс на строках и таймер.
+function clearLocatedHighlight() {
+  clearTimeout(goToCurrentTrack.timer);
+  goToCurrentTrack.timer = null;
+  state.locatedId = null;
+  document.querySelectorAll('.track-row.located').forEach((node) => node.classList.remove('located'));
 }
 
 // Кнопка «К треку»: прокручивает к играющему треку и подсвечивает его. Если в
@@ -2437,10 +2448,7 @@ function goToCurrentTrack() {
   void row.offsetWidth;
   row.classList.add('located');
   clearTimeout(goToCurrentTrack.timer);
-  goToCurrentTrack.timer = setTimeout(() => {
-    state.locatedId = null;
-    document.querySelectorAll('.track-row.located').forEach((node) => node.classList.remove('located'));
-  }, 2400);
+  goToCurrentTrack.timer = setTimeout(clearLocatedHighlight, 2400);
 }
 
 function renderQueue() {
@@ -3073,11 +3081,20 @@ function playFromQueue(id) {
 function startTrack(track) {
   if (!track) return;
   if (track.mix && !track.url) { playMixTrack(track.id); return; }
+  // Трек сменился — подсветка «К треку» от прошлого трека уже не актуальна.
+  if (state.locatedId && state.locatedId !== track.id) clearLocatedHighlight();
   // Любое переключение отменяет незавершённые «доезжающие» переключения микса.
   mixPlaySeq += 1;
   // Курсор переключений: у трека микса — его id, у обычного — пусто.
   state.mixCursor = track.mix ? track.id : '';
   state.current = track;
+  // Трек Микса листается по Миксу, даже если до него играл обычный список:
+  // иначе «следующий» после него уезжал в случайный трек «Моей музыки».
+  if (track.mix && !state.contextTracks.some((item) => item.mix)) {
+    state.contextTracks = [...state.mix.tracks];
+    state.contextNatural = [...state.mix.tracks];
+    state.contextShuffled = false;
+  }
   audio.src = track.url;
   applyGain(track, true);
   audio.play().catch(() => {});
@@ -3168,12 +3185,6 @@ function updateCurrentActions() {
           ? 'Добавить в «Мою музыку» (файл уже в библиотеке)'
           : 'Скачать трек из ВК и добавить в «Мою музыку»';
     myButton.setAttribute('aria-label', myButton.title);
-    const mixLabel = myButton.querySelector('.current-action-label');
-    if (mixLabel) {
-      mixLabel.textContent = saving
-        ? 'Сохраняю…'
-        : saved ? 'В «Моей музыке»' : hasFile ? 'В «Мою музыку»' : 'Сохранить в библиотеку';
-    }
     return;
   }
   const fromVk = track?.inVkOrder === true;
@@ -3188,8 +3199,6 @@ function updateCurrentActions() {
         ? 'Убрать из «Моей музыки» (файл останется)'
         : 'Добавить в «Мою музыку»';
   myButton.setAttribute('aria-label', myButton.title);
-  const label = myButton.querySelector('.current-action-label');
-  if (label) label.textContent = track && (fromVk || manual) ? 'В «Моей музыке»' : 'В «Мою музыку»';
 }
 
 // После пересканирования объект текущего трека мог пересоздаться: находим его
@@ -3279,14 +3288,17 @@ function rebuildQueue() {
 // Подсветка играющей строки без перерисовки списка. Строки Микса живут в
 // отдельном контейнере (#mix-list), поэтому ищем по всему документу.
 function markPlayingRow() {
-  document.querySelectorAll('.track-row.playing').forEach((row) => {
+  // Только строки списков (обычного и Микса): в карточках «Главной» тоже есть
+  // data-track-id, и подсветка играющего трека могла попасть не туда.
+  document.querySelectorAll('#track-list .track-row.playing, #mix-list .track-row.playing').forEach((row) => {
     if (row.dataset.trackId === state.current?.id) return;
     row.classList.remove('playing');
     const button = row.querySelector('.row-play');
     if (button) button.textContent = '▶';
   });
   if (!state.current) return;
-  const row = document.querySelector(`[data-track-id="${CSS.escape(String(state.current.id))}"]`);
+  const id = CSS.escape(String(state.current.id));
+  const row = document.querySelector(`#track-list [data-track-id="${id}"], #mix-list [data-track-id="${id}"]`);
   if (!row) return;
   row.classList.add('playing');
   const button = row.querySelector('.row-play');

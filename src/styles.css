@@ -1177,7 +1177,7 @@ body.year-story-open { overflow:hidden; }
    помещалась целиком. */
 .current-actions { display:flex; justify-content:center; align-items:center; gap:8px; margin:10px 0 -2px; }
 .current-actions[hidden] { display:none; }
-.current-action { display:inline-flex; align-items:center; gap:6px; padding:6px 11px; border-radius:9px; background:#ffffff0d; color:#cfd9ee; font-size:12px; font-weight:600; transition:background .14s ease, color .14s ease, transform .1s ease; }
+.current-action { display:inline-flex; align-items:center; justify-content:center; width:34px; height:34px; padding:0; border-radius:9px; background:#ffffff0d; color:#cfd9ee; font-size:12px; font-weight:600; transition:background .14s ease, color .14s ease, transform .1s ease; }
 .current-action:hover { background:#ffffff19; color:var(--text); }
 .current-action:active { transform:scale(.97); }
 .current-action:disabled { opacity:.6; cursor:default; }
@@ -1186,11 +1186,8 @@ body.year-story-open { overflow:hidden; }
 .current-action-my.in { color:#ff9db8; }
 .current-action-my.in svg { fill:currentColor; stroke:currentColor; }
 body.mini .current-actions { gap:6px; margin:8px 0 -2px; }
-body.mini .current-action { padding:5px 9px; font-size:11px; gap:5px; }
+body.mini .current-action { width:30px; height:30px; }
 body.mini .current-action svg { width:14px; height:14px; }
-/* «К треку» — компактная кнопка-значок: не растягивает ряд из двух действий. */
-.current-action-locate { padding:6px 8px; }
-body.mini .current-action-locate { padding:5px 7px; }
 /* Подсветка строки, к которой перешли кнопкой «К треку». */
 .track-row.located { animation: row-located 2.2s ease; }
 @keyframes row-located {

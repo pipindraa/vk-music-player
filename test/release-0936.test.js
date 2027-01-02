@@ -137,7 +137,9 @@ test('0.9.36: «Сейчас играет» умеет добавлять тре
   assert.ok(info > 0 && actions > info && controls > actions);
   assert.match(html, /id="current-add-playlist"/);
   assert.match(html, /id="current-toggle-my-music"/);
-  assert.match(html, /class="current-action-label"/);
+  assert.match(html, /id="current-add-playlist"[^>]*aria-label="Добавить в плейлист"/);
+  // С 0.9.44 на кнопках только иконки: подписи переносились на вторую строку.
+  assert.doesNotMatch(html, /class="current-action-label"/);
   assert.match(css, /\.current-actions\s*\{/);
   assert.match(css, /body\.mini \.current-actions/);
 
